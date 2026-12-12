@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b3326">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Feel vs Real</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- HOME -->
+<main id="home" class="screen">
+  <header class="hero">
+    <div class="hero-text">
+      <h1>Feel vs Real</h1>
+      <p class="lede">Work on early extension. Rate how each swing felt, then see how much actually changed.</p>
+      <label class="field">
+        <span>What feel are you working on?</span>
+        <input id="cue" type="text" placeholder="e.g. keep my butt on the wall" autocomplete="off">
+      </label>
+      <button id="startBtn" class="btn primary big" type="button">Start session</button>
+      <p id="loadStatus" class="muted small">Loading pose model…</p>
+    </div>
+    <svg class="hero-art" viewBox="0 0 320 330" aria-hidden="true">
+      <line x1="96" y1="20" x2="96" y2="285" class="butt-line"/>
+      <text x="100" y="34" class="art-label">address hip line</text>
+      <g class="ghost">
+        <circle cx="172" cy="78" r="17"/>
+        <path d="M150 104 L104 168 L118 222 L106 280 M150 104 L182 180 M104 168 L128 222"/>
+      </g>
+      <g class="golfer">
+        <circle cx="178" cy="70" r="17"/>
+        <path d="M154 96 L118 168 L132 222 L114 280 M154 96 L192 178 L246 270 M118 168 L140 222 L126 280"/>
+      </g>
+      <path d="M100 196 L122 196" class="arrow"/>
+      <path d="M116 190 L124 196 L116 202" class="arrow"/>
+      <text x="20" y="306" class="art-label">hips move toward the ball</text>
+      <text x="20" y="324" class="art-label">= early extension</text>
+    </svg>
+  </header>
+
+  <section class="band">
+    <h2>Camera setup</h2>
+    <ol class="steps">
+      <li><b>Down the line.</b> Phone behind you, looking along your target line.</li>
+      <li><b>Hand height,</b> about 3–4 m (10–13 ft) back, on a tripod.</li>
+      <li><b>Whole body in frame,</b> with room above your head for the club.</li>
+      <li>The app checks each of these live and tells you what to fix.</li>
+    </ol>
+  </section>
+
+  <section class="band">
+    <details id="settingsBox">
+      <summary><h2>Settings</h2></summary>
+      <div class="settings" id="settings"></div>
+    </details>
+  </section>
+
+  <section class="band">
+    <h2>Past sessions</h2>
+    <div id="history" class="history"></div>
+    <div class="row">
+      <button id="exportAll" class="btn" type="button">Export all (JSON)</button>
+      <button id="clearAll" class="btn ghost-btn" type="button">Clear history</button>
+    </div>
+  </section>
+  <footer class="muted small foot">Runs entirely on your phone. Video never leaves the device.</footer>
+</main>
+
+<!-- SESSION -->
+<section id="session" class="screen" hidden>
+  <div id="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+  </div>
+
+  <div id="topbar">
+    <span id="phase" class="pill">Setup</span>
+    <span id="rec" class="rec" hidden>● REC</span>
+    <span id="snd" class="snd" hidden>♪</span>
+    <span class="spacer"></span>
+    <button id="menuBtn" class="btn small" type="button">⋯</button>
+    <button id="endBtn" class="btn small" type="button">End</button>
+  </div>
+  <div id="menu" class="menu" hidden>
+    <button data-act="undo" type="button">Undo last swing</button>
+    <button data-act="rebase" type="button">Re-do baseline</button>
+    <button data-act="setup" type="button">Re-check camera setup</button>
+  </div>
+
+  <div id="setupPanel" class="panel">
+    <h3>Camera setup</h3>
+    <ul id="checks" class="checks"></ul>
+    <p id="setupHint" class="hint"></p>
+    <button id="skipSetup" class="btn" type="button">Start anyway</button>
+  </div>
+
+  <div id="hud">
+    <div id="status" class="status">Waiting for address…</div>
+    <button id="saveBtn" class="btn small" type="button">Save last swing</button>
+  </div>
+
+  <div id="feelSheet" class="sheet" hidden>
+    <h3>How did that feel vs baseline?</h3>
+    <div id="feelBtns" class="feel-btns"></div>
+    <div class="row">
+      <button id="discardBtn" class="btn ghost-btn" type="button">Not a real swing</button>
+      <button id="skipFeel" class="btn ghost-btn" type="button">Skip rating</button>
+    </div>
+  </div>
+
+  <div id="resultCard" class="sheet result" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+</section>
+
+<!-- REPLAY -->
+<div id="replay" class="modal" hidden>
+  <div class="replay-box">
+    <div class="replay-stage">
+      <video id="rvideo" playsinline muted></video>
+      <canvas id="roverlay"></canvas>
+    </div>
+    <div class="replay-ctl">
+      <button data-r="play" class="btn" type="button">Play</button>
+      <button data-r="back" class="btn" type="button">◀ frame</button>
+      <button data-r="fwd" class="btn" type="button">frame ▶</button>
+      <select id="rspeed" aria-label="Playback speed">
+        <option value="1">1×</option><option value="0.5">½×</option><option value="0.25" selected>¼×</option><option value="0.1">⅒×</option>
+      </select>
+    </div>
+    <div class="replay-ctl">
+      <button data-r="addr" class="btn small" type="button">Address</button>
+      <button data-r="top" class="btn small" type="button">Top</button>
+      <button data-r="impact" class="btn small" type="button">Impact</button>
+      <span class="spacer"></span>
+      <button data-r="close" class="btn small" type="button">Close</button>
+    </div>
+    <p class="muted small">Dashed line: your hip position at address. Yellow: spine at address. White: now.</p>
+  </div>
+</div>
+
+<!-- INSIGHTS -->
+<section id="insights" class="screen" hidden>
+  <header class="ins-head">
+    <button id="insBack" class="btn small" type="button">← Home</button>
+    <h2 id="insTitle">Session</h2>
+  </header>
+  <div id="insBody"></div>
+</section>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
