@@ -18,7 +18,7 @@ const store = {
 
 // ---------- settings ----------
 const DEF = {
-  hand: 'auto', baseN: 5, scale: 5, reveal: 'each', revealN: 5, detail: 'standard', labels: 'better',
+  hand: 'auto', baseN: 5, scale: 5, reveal: 'each', revealN: 5, detail: 'standard', labels: 'better', fault: 'ee',
   metric: 'combined', audio: true, skipSilent: false, voice: true, voiceRate: false, height: '', units: 'in', model: 'lite',
 };
 const S = { ...DEF, ...store.get('fvr.settings', {}) };
@@ -29,8 +29,8 @@ const SETTINGS = [
   ['reveal', 'Show the real result', 'select', [['each', 'After every swing'], ['batch', 'After every few swings'], ['end', 'Only at session end (blind)']]],
   ['revealN', 'Swings per reveal (batch mode)', 'select', [[3, '3'], [5, '5'], [10, '10']]],
   ['detail', 'Result detail', 'select', [['simple', 'Simple'], ['standard', 'Standard'], ['detailed', 'Detailed']]],
-  ['labels', 'Rating words', 'select', [['better', 'Better / worse'], ['ext', 'Less / more extension']]],
-  ['metric', 'What counts as "real"', 'select', [['combined', 'Hips + spine angle'], ['hip', 'Hip movement only'], ['spine', 'Spine angle only']]],
+  ['labels', 'Rating words', 'select', [['better', 'Better / worse'], ['fault', 'Name the fault (e.g. more / less stuck)']]],
+  ['metric', 'Early extension: what counts as "real"', 'select', [['combined', 'Hips + spine angle'], ['hip', 'Hip movement only'], ['spine', 'Spine angle only']]],
   ['model', 'Pose model', 'select', [['lite', 'Lite (faster)'], ['full', 'Full (more accurate)']]],
   ['units', 'Units', 'select', [['in', 'inches'], ['cm', 'cm']]],
   ['height', 'Your height (in your units, optional)', 'number'],
@@ -53,6 +53,7 @@ function onSetting(e) {
   S[k] = typeof DEF[k] === 'number' ? Number(v) : v;
   store.set('fvr.settings', S);
   if (k === 'model') { pose = null; loadPose(); }
+  if (k === 'fault') renderFault();
 }
 
 // ---------- speech ----------
@@ -200,9 +201,11 @@ lumaCanvas.width = lumaCanvas.height = 24;
 function newSession() {
   return {
     id: Date.now().toString(36), start: Date.now(), end: null, cue: $('#cue').value.trim(),
-    settings: { ...S }, phase: 'baseline', round: 1, base: null, swings: [], dir: null,
+    settings: { ...S }, fault: S.fault, phase: 'baseline', round: 1, base: null, swings: [], dir: null,
   };
 }
+const faultOf = (sess) => sess?.fault || 'ee';
+const F = () => C.FAULTS[faultOf(session)];
 const dirFor = () => (S.hand === 'right' ? 1 : S.hand === 'left' ? -1 : null);
 const liveSwings = () => session.swings.filter((s) => !s.discarded);
 const baseSwings = () => liveSwings().filter((s) => s.phase === 'baseline' && s.round === session.round);
@@ -453,6 +456,10 @@ async function handleSwing(s) {
   const m = C.analyzeSwing(s, { dir: dirFor() || session.dir, audioPeaks: audio?.peaks });
   if (!m || m.vis < 0.4) { toast("Couldn't see that swing clearly. Not counted."); return resumeDetect(); }
   if (S.audio && S.skipSilent && audio && !m.hasSound) { toast('No impact sound: counted as a practice swing and skipped.'); return resumeDetect(); }
+  if (faultOf(session) === 'elbow' && (m.elbowGap == null || m.elbowVis < 0.4)) {
+    toast("Couldn't see your trail elbow on the way down. Not counted.");
+    return resumeDetect();
+  }
   if (!session.dir) session.dir = m.dir;
   const sw = {
     i: session.swings.length + 1, phase: session.phase, round: session.round, t: Date.now(), m, feel: null, real: null,
@@ -465,7 +472,8 @@ async function handleSwing(s) {
     if (n >= S.baseN) finishBaseline();
     else { toast(`Baseline ${n} of ${S.baseN} ✓`); speak(`${n}`, true); resumeDetect(); }
   } else {
-    sw.real = C.realScore(m, session.base, S.metric);
+    sw.real = C.realScore(m, session.base, { fault: faultOf(session), metric: S.metric });
+    if (!sw.real) { sw.discarded = true; toast("Couldn't measure that swing. Not counted."); return resumeDetect(); }
     pendingSwing = sw;
     openFeel();
   }
@@ -479,8 +487,7 @@ function finishBaseline() {
   const b = session.base;
   const card = $('#resultCard');
   card.innerHTML = `<h3>Baseline set</h3>
-    <p class="words">Normal hip movement toward the ball: <b>${fmtLen(b.hip.mean)}</b> (± ${fmtLen(b.hip.sd)})<br>
-    Normal spine angle lost: <b>${b.spine.mean.toFixed(1)}°</b> (± ${b.spine.sd.toFixed(1)}°)</p>
+    <p class="words">${baselineText(b, faultOf(session), '<br>')}</p>
     <p class="detail">${session.cue ? `Now work on: <b>${esc(session.cue)}</b>. ` : ''}After each swing, rate how it felt compared with these baseline swings.</p>
     <div class="row"><button class="btn primary" type="button" data-go>Start practicing</button></div>`;
   card.hidden = false;
@@ -489,11 +496,17 @@ function finishBaseline() {
   resumeDetect();
 }
 
+function elbowWhere(v) { return `${fmtLen(Math.abs(v))} ${v >= 0 ? 'in front of' : 'behind'} your trail hip`; }
+function baselineText(b, fault, sep = ' ') {
+  if (fault === 'elbow') return b.elbow ? `Normal trail elbow at delivery: <b>${elbowWhere(b.elbow.mean)}</b> (± ${fmtLen(b.elbow.sd)})` : 'Trail elbow not measured.';
+  return `Normal hip movement toward the ball: <b>${fmtLen(b.hip.mean)}</b> (± ${fmtLen(b.hip.sd)})${sep}Normal spine angle lost: <b>${b.spine.mean.toFixed(1)}°</b> (± ${b.spine.sd.toFixed(1)}°)`;
+}
+
 // ---------- feel input ----------
 function feelOptions() {
-  const better = S.labels === 'better';
-  if (S.scale === 3) return [[-1, better ? 'Worse' : 'More ext.'], [0, 'Same'], [1, better ? 'Better' : 'Less ext.']];
-  return [[-2, better ? 'Much worse' : 'Much more'], [-1, better ? 'Worse' : 'More'], [0, 'Same'], [1, better ? 'Better' : 'Less'], [2, better ? 'Much better' : 'Much less']];
+  const better = S.labels === 'better', f = F();
+  if (S.scale === 3) return [[-1, better ? 'Worse' : f.more], [0, 'Same'], [1, better ? 'Better' : f.less]];
+  return [[-2, better ? 'Much worse' : 'Much ' + f.more.toLowerCase()], [-1, better ? 'Worse' : f.more], [0, 'Same'], [1, better ? 'Better' : f.less], [2, better ? 'Much better' : 'Much ' + f.less.toLowerCase()]];
 }
 let recog = null;
 function openFeel() {
@@ -501,7 +514,7 @@ function openFeel() {
   const box = $('#feelBtns');
   box.style.setProperty('--n', opts.length);
   box.innerHTML = opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${sgn(v)}<small>${l}</small></button>`).join('');
-  $('#feelSheet').querySelector('h3').textContent = S.labels === 'better' ? 'How did that feel vs baseline?' : 'Early extension vs baseline felt…';
+  $('#feelSheet').querySelector('h3').textContent = S.labels === 'better' ? `${F().name}: how did that feel vs baseline?` : `${F().name} vs baseline felt…`;
   $('#feelSheet').hidden = false;
   $('#resultCard').hidden = true;
   setStatus('Rate that swing');
@@ -563,6 +576,12 @@ function reveal(sw) {
 function cls(v) { return v > 0 ? 'pos-c' : v < 0 ? 'neg-c' : ''; }
 function describe(sw) {
   const b = session.base, m = sw.m;
+  if (faultOf(session) === 'elbow') {
+    const d = m.elbowGap - b.elbow.mean;
+    const ch = Math.abs(d) < b.elbow.sd * 0.5 ? 'About the same as baseline'
+      : `${fmtLen(Math.abs(d))} ${d > 0 ? 'more in front' : 'more stuck'} than baseline`;
+    return `${ch}. At delivery your trail elbow was ${elbowWhere(m.elbowGap)}.`;
+  }
   const dh = m.hipThrust - b.hip.mean, ds = m.spineLoss - b.spine.mean;
   const hip = Math.abs(dh) < b.hip.sd * 0.5 ? 'Hip movement about the same as baseline'
     : `Hips moved ${fmtLen(Math.abs(dh))} ${dh < 0 ? 'less' : 'more'} toward the ball`;
@@ -581,7 +600,7 @@ function resultInner(sw) {
   let h = `<div class="pair">
     <div><div class="lbl">Felt</div><div class="big ${cls(sw.feel)}">${sgn(sw.feel ?? 0)}</div></div>
     <div><div class="lbl">Real</div><div class="big ${cls(rb)}">${sgn(rb)}</div></div></div>`;
-  if (sw.real.outlier) h += `<p class="detail">Very different from your baseline (mishit or bad tracking?). Left out of your calibration.</p>`;
+  if (sw.real.outlier) h += `<p class="detail">That reading looks impossible (mishit or tracking glitch?). Left out of your calibration.</p>`;
   if (S.detail !== 'simple') {
     h += `<p class="words">${esc(describe(sw))}</p>`;
     const t = trendLine();
@@ -589,6 +608,13 @@ function resultInner(sw) {
   }
   if (S.detail === 'detailed') {
     const b = session.base, m = sw.m;
+    if (faultOf(session) === 'elbow') {
+      h += `<table><tr><th>Measure</th><th>This swing</th><th>Baseline</th><th>z</th></tr>
+      <tr><td>Trail elbow vs hip</td><td>${fmtLen(m.elbowGap)}</td><td>${fmtLen(b.elbow.mean)} ± ${fmtLen(b.elbow.sd)}</td><td>${sw.real.ze.toFixed(2)}</td></tr>
+      <tr><td>Elbow confidence</td><td colspan="3">${Math.round((m.elbowVis ?? 0) * 100)}%</td></tr>
+      <tr><td>Hip toward ball (info)</td><td colspan="3">${fmtLen(m.hipThrust)}</td></tr></table>`;
+      return h;
+    }
     h += `<table><tr><th>Measure</th><th>This swing</th><th>Baseline</th><th>z</th></tr>
       <tr><td>Hip toward ball</td><td>${fmtLen(m.hipThrust)}</td><td>${fmtLen(b.hip.mean)} ± ${fmtLen(b.hip.sd)}</td><td>${sw.real.zh.toFixed(2)}</td></tr>
       <tr><td>Spine angle lost</td><td>${m.spineLoss.toFixed(1)}°</td><td>${b.spine.mean.toFixed(1)}° ± ${b.spine.sd.toFixed(1)}°</td><td>${sw.real.zs.toFixed(2)}</td></tr>
@@ -688,7 +714,7 @@ function openReplay(sw) {
 function seekTo(k) {
   if (!rp) return;
   const m = rp.sw.m, t0 = rp.sw.clip.t0;
-  const t = { addr: m.addrT, top: m.topT, impact: m.impactT }[k];
+  const t = { addr: m.addrT, top: m.topT, delivery: m.deliveryT ?? m.impactT, impact: m.impactT }[k];
   rvideo.pause();
   rvideo.currentTime = Math.max(0, (t - t0) / 1000);
 }
@@ -700,8 +726,20 @@ function drawReplay() {
   for (const fr of sw.frames) if (fr.raw && (!best || Math.abs(fr.t - t) < Math.abs(best.t - t))) best = fr;
   const vw = rvideo.videoWidth, vh = rvideo.videoHeight;
   const a = sw.frames.length ? findAddr(sw) : null;
-  if (a && vw) drawRefs(ctx, r, a, vw, vh, sw.m.dir, best && Math.abs(best.t - t) < 120 ? best.raw : null);
+  const cur = best && Math.abs(best.t - t) < 120 ? best.raw : null;
+  if (a && vw) drawRefs(ctx, r, a, vw, vh, sw.m.dir, cur);
+  if (cur) drawTrail(ctx, r, cur, sw.m.dir);
   if (best && Math.abs(best.t - t) < 120) drawSkeleton(ctx, r, best.raw, 'rgba(255,255,255,.75)');
+}
+function drawTrail(ctx, r, lms, dir) {
+  // Vertical line through the trail hip, and the trail elbow highlighted.
+  const side = C.trailSide(dir), e = lms[side ? 14 : 13], hp = lms[side ? 24 : 23];
+  const hx = r.x + hp.x * r.w;
+  ctx.strokeStyle = 'rgba(120,220,255,.9)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(hx, r.y); ctx.lineTo(hx, r.y + r.h); ctx.stroke();
+  ctx.fillStyle = 'rgba(120,220,255,1)';
+  ctx.beginPath(); ctx.arc(r.x + e.x * r.w, r.y + e.y * r.h, 8, 0, 7); ctx.fill();
 }
 function findAddr(sw) {
   // Address snapshot in pixel units of the clip (same camera stream as analysis).
@@ -738,7 +776,7 @@ $('#rspeed').addEventListener('change', (e) => { rvideo.playbackRate = +e.target
 const round = (o) => JSON.parse(JSON.stringify(o, (k, v) => (typeof v === 'number' ? +v.toFixed(4) : v)));
 function summary(sess) {
   return {
-    id: sess.id, start: sess.start, end: sess.end, cue: sess.cue, settings: sess.settings, base: sess.base, dir: sess.dir, round: sess.round,
+    id: sess.id, start: sess.start, end: sess.end, cue: sess.cue, fault: faultOf(sess), settings: sess.settings, base: sess.base, dir: sess.dir, round: sess.round,
     swings: sess.swings.map((s) => round({ i: s.i, phase: s.phase, round: s.round, t: s.t, m: s.m, feel: s.feel, real: s.real, manual: s.manual, discarded: !!s.discarded })),
   };
 }
@@ -763,9 +801,9 @@ function exportJSON(sess) {
   download(`feel-vs-real-${sess.id}.json`, JSON.stringify(full), 'application/json');
 }
 function exportCSV(sess) {
-  const head = ['swing', 'phase', 'round', 'time', 'feel', 'real_band', 'real_z', 'hip_thrust_torso', 'spine_loss_deg', 'impact_src', 'sound', 'outlier', 'discarded'];
-  const rows = sess.swings.map((s) => [s.i, s.phase, s.round, new Date(s.t).toISOString(), s.feel ?? '', s.real?.band ?? '', s.real?.z?.toFixed(3) ?? '',
-    s.m.hipThrust.toFixed(4), s.m.spineLoss.toFixed(2), s.m.impactSrc, s.m.hasSound ? 1 : 0, s.real?.outlier ? 1 : 0, s.discarded ? 1 : 0]);
+  const head = ['fault', 'swing', 'phase', 'round', 'time', 'feel', 'real_band', 'real_z', 'hip_thrust_torso', 'spine_loss_deg', 'elbow_gap_torso', 'impact_src', 'sound', 'outlier', 'discarded'];
+  const rows = sess.swings.map((s) => [faultOf(sess), s.i, s.phase, s.round, new Date(s.t).toISOString(), s.feel ?? '', s.real?.band ?? '', s.real?.z?.toFixed(3) ?? '',
+    s.m.hipThrust.toFixed(4), s.m.spineLoss.toFixed(2), s.m.elbowGap?.toFixed(4) ?? '', s.m.impactSrc, s.m.hasSound ? 1 : 0, s.real?.outlier ? 1 : 0, s.discarded ? 1 : 0]);
   download(`feel-vs-real-${sess.id}.csv`, [head, ...rows].map((r) => r.join(',')).join('\n'), 'text/csv');
 }
 
@@ -773,7 +811,7 @@ function exportCSV(sess) {
 function openInsights(sess) {
   show('insights');
   const d = new Date(sess.start);
-  $('#insTitle').textContent = `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${sess.cue ? ' · ' + sess.cue : ''}`;
+  $('#insTitle').textContent = `${C.FAULTS[faultOf(sess)].name} · ${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${sess.cue ? ' · ' + sess.cue : ''}`;
   const ins = C.insights(sess.swings);
   const top = (sess.settings?.scale || S.scale) === 3 ? 1 : 2;
   const tiles = [];
@@ -785,16 +823,23 @@ function openInsights(sess) {
   if (ins.sameButWorse != null) tiles.push([pct(ins.sameButWorse), 'of "same" swings were actually worse than baseline.']);
   if (ins.betterButNothing != null) tiles.push([pct(ins.betterButNothing), 'of swings that felt better showed no real improvement.']);
   const sw = sess.swings;
+  // Columns: the session's own fault first, so it stays on screen on a phone.
+  const COL = {
+    hip: ['Hips', (m) => fmtLen(m.hipThrust)],
+    spine: ['Spine', (m) => m.spineLoss.toFixed(1) + '°'],
+    elbow: ['Elbow', (m) => (m.elbowGap == null ? '–' : fmtLen(m.elbowGap))],
+  };
+  const cols = (faultOf(sess) === 'elbow' ? ['elbow', 'hip', 'spine'] : ['hip', 'spine', 'elbow']).map((k) => COL[k]);
   $('#insBody').innerHTML = `
     ${ins.n ? `<div class="tiles">${tiles.map(([n, p]) => `<div class="tile"><div class="num">${n}</div><p>${p}</p></div>`).join('')}</div>`
       : '<p class="muted">No rated practice swings yet. Finish a baseline, then rate a few swings to see your calibration.</p>'}
     ${ins.n ? `<div class="chart-wrap"><h3>Felt vs real</h3><canvas id="scatter"></canvas>
       <p class="muted small">Each dot is a swing. Shaded band: within normal baseline variation. Dashed line: feel matches real.</p></div>` : ''}
-    ${sess.base ? `<p class="muted">Baseline: hips ${fmtLen(sess.base.hip.mean)} toward ball (± ${fmtLen(sess.base.hip.sd)}), spine angle lost ${sess.base.spine.mean.toFixed(1)}° (± ${sess.base.spine.sd.toFixed(1)}°).</p>` : ''}
-    <div class="scroll"><table class="swings"><thead><tr><th>#</th><th>Phase</th><th>Felt</th><th>Real</th><th>z</th><th>Hips</th><th>Spine</th><th></th></tr></thead><tbody>
+    ${sess.base ? `<p class="muted">Baseline. ${baselineText(sess.base, faultOf(sess))}.</p>` : ''}
+    <div class="scroll"><table class="swings"><thead><tr><th>#</th><th>Phase</th><th>Felt</th><th>Real</th><th>z</th>${cols.map((c) => `<th>${c[0]}</th>`).join('')}<th></th></tr></thead><tbody>
     ${sw.map((s, i) => `<tr class="${s.discarded || s.real?.outlier ? 'off' : ''}"><td>${s.i}</td><td>${s.phase === 'baseline' ? 'base' : 'prac'}${s.discarded ? ' ✕' : ''}</td>
       <td class="${cls(s.feel)}">${s.feel == null ? '–' : sgn(s.feel)}</td><td class="${cls(s.real?.band)}">${s.real ? sgn(s.real.band) : '–'}</td>
-      <td>${s.real ? s.real.z.toFixed(2) : '–'}</td><td>${fmtLen(s.m.hipThrust)}</td><td>${s.m.spineLoss.toFixed(1)}°</td>
+      <td>${s.real ? s.real.z.toFixed(2) : '–'}</td>${cols.map((c) => `<td>${c[1](s.m)}</td>`).join('')}
       <td>${s.clip ? `<button class="btn small" type="button" data-rep="${i}">Replay</button>` : ''}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="row"><button class="btn" type="button" id="exJ">Export JSON</button><button class="btn" type="button" id="exC">Export CSV</button></div>`;
@@ -850,7 +895,7 @@ function renderHistory() {
     const ins = C.insights(s.swings);
     const d = new Date(s.start);
     return `<div class="hist-item"><div class="what"><b>${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</b>
-      ${s.cue ? ' · ' + esc(s.cue) : ''}<br><span class="muted small">${s.swings.filter((x) => !x.discarded).length} swings · ${ins.n} rated${ins.match != null ? ' · feel matched ' + pct(ins.match) : ''}</span></div>
+      · ${C.FAULTS[faultOf(s)].short}${s.cue ? ' · ' + esc(s.cue) : ''}<br><span class="muted small">${s.swings.filter((x) => !x.discarded).length} swings · ${ins.n} rated${ins.match != null ? ' · feel matched ' + pct(ins.match) : ''}</span></div>
       <button class="btn small" type="button" data-open="${i}">View</button><button class="btn small" type="button" data-csv="${i}">CSV</button></div>`;
   }).join('') : '<p class="muted">No sessions yet.</p>';
   $('#history').querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => openInsights(all[+b.dataset.open])));
@@ -866,9 +911,19 @@ function endSession() {
   openInsights(session);
 }
 
+function renderFault() {
+  $('#faultPick').innerHTML = Object.entries(C.FAULTS).map(([k, f]) =>
+    `<button type="button" role="radio" aria-checked="${S.fault === k}" data-f="${k}" class="seg-btn${S.fault === k ? ' on' : ''}">${f.name}</button>`).join('');
+  $('#cue').placeholder = S.fault === 'elbow' ? 'e.g. elbow to my front pocket' : 'e.g. keep my butt on the wall';
+  const sel = document.querySelector('#settings select[data-k="fault"]');
+  if (sel) sel.value = S.fault;
+}
+
 // ---------- wiring ----------
 renderSettings();
+renderFault();
 renderHistory();
+$('#faultPick').addEventListener('click', (e) => { const b = e.target.closest('[data-f]'); if (!b) return; S.fault = b.dataset.f; store.set('fvr.settings', S); renderFault(); });
 $('#settings').addEventListener('change', onSetting);
 $('#startBtn').addEventListener('click', startSession);
 $('#endBtn').addEventListener('click', endSession);

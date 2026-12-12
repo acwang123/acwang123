@@ -5,7 +5,7 @@ import { SwingDetector, analyzeSwing, bodyFrame, baselineStats, realScore, insig
 
 // Synthetic down-the-line golfer facing `dir`, 30 fps. thrust: hip move toward ball at
 // impact (torso lengths); loss: spine-angle degrees lost at impact.
-function synthSwing({ dir = 1, thrust = 0, loss = 0, noise = 0.5, t0 = 0, addrMs = 1500, seed = 1 } = {}) {
+function synthSwing({ dir = 1, thrust = 0, loss = 0, elbow = 0.1, noise = 0.5, t0 = 0, addrMs = 1500, seed = 1 } = {}) {
   let r = seed;
   const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647 - 0.5) * 2 * noise;
   const T = 200, frames = [];
@@ -27,6 +27,11 @@ function synthSwing({ dir = 1, thrust = 0, loss = 0, noise = 0.5, t0 = 0, addrMs
     p[11] = p[12] = { ...sh, v: 1 };
     p[23] = p[24] = { ...hp, v: 1 };
     p[15] = p[16] = { x: hp.x + dir * 120 + rnd(), y: hp.y - h * T + rnd(), v: 1 };
+    // Trail elbow: at address it hangs near the hip; through the downswing it sits `elbow`
+    // torso lengths in front of the trail hip.
+    const tr = dir > 0 ? 14 : 13, ld = dir > 0 ? 13 : 14;
+    p[tr] = { x: hp.x + dir * (ms > bs + 900 ? elbow : 0.3) * T, y: hp.y - 0.3 * T, v: 0.9 };
+    p[ld] = { x: hp.x + dir * 0.6 * T, y: hp.y - 0.4 * T, v: 0.6 };
     p[27] = p[28] = { x: 400, y: 950, v: 1 };
     frames.push({ t: t0 + ms, f: bodyFrame(p) });
   }
@@ -94,6 +99,27 @@ test('manual save finds a swing in history', () => {
   assert.ok(s);
   const m = analyzeSwing(s);
   assert.ok(Math.abs(m.hipThrust - 0.2) < 0.04);
+});
+
+test('trail elbow gap at delivery, both handednesses', () => {
+  for (const dir of [1, -1]) {
+    for (const elbow of [0.25, -0.1]) {
+      const evs = run(synthSwing({ dir, elbow }));
+      const m = analyzeSwing(evs.at(-1).swing);
+      assert.ok(Math.abs(m.elbowGap - elbow) < 0.03, `dir ${dir} elbow ${elbow}: got ${m.elbowGap}`);
+      assert.ok(m.deliveryT > m.topT && m.deliveryT <= m.impactT);
+    }
+  }
+});
+
+test('elbow scoring: more in front than baseline is better', () => {
+  const base = baselineStats([0.0, 0.05, -0.03, 0.02, 0.01].map((e) => ({ hipThrust: 0.2, spineLoss: 7, elbowGap: e })));
+  assert.ok(realScore({ elbowGap: 0.25 }, base, { fault: 'elbow' }).band === 2);
+  assert.ok(realScore({ elbowGap: -0.12 }, base, { fault: 'elbow' }).band < 0);
+  assert.equal(realScore({ elbowGap: null }, base, { fault: 'elbow' }), null);
+  // A big deliberate change is not an outlier; an impossible reading is.
+  assert.equal(realScore({ elbowGap: 0.3 }, base, { fault: 'elbow' }).outlier, false);
+  assert.equal(realScore({ elbowGap: 1.6 }, base, { fault: 'elbow' }).outlier, true);
 });
 
 test('scoring against baseline and calibration insights', () => {

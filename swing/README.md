@@ -1,7 +1,7 @@
 # Feel vs Real: early extension trainer (prototype)
 
-A browser app that measures early extension from a down-the-line phone camera and compares
-it with how each swing *felt*.
+A browser app that measures swing faults from a down-the-line phone camera and compares
+them with how each swing *felt*. Faults: **early extension** and **trail elbow stuck vs in front**.
 
 ## How a session works
 1. **Setup:** put the phone behind you, down the line. Live checks cover body in frame,
@@ -15,10 +15,20 @@ it with how each swing *felt*.
    direction right, and blind spots. Export as JSON (including per-frame keypoints) or CSV.
 
 ## What "real" is
+
+### Early extension
 - **Hip thrust:** how far the mid-hip moves toward the ball from address to impact, in torso
   lengths (shown in cm or inches if you enter your height).
 - **Spine angle lost:** forward tilt at address minus forward tilt at impact, in degrees.
-- A **score** of 1 means one baseline standard deviation better (less extension).
+
+### Trail elbow
+- **Elbow gap at delivery:** on the way down, at the moment the hands drop to hip height, the trail
+  elbow's position relative to the trail hip, toward the ball, in torso lengths. Positive means in front;
+  negative means stuck behind. The two frames around that moment are interpolated. Right-handed
+  golfers (facing right on screen) use the right elbow and hip.
+
+### Scoring
+- A **score** of 1 means one baseline standard deviation better (less extension, or elbow more in front).
   Bands: under 1 = same, 1–2 = ±1, over 2 = ±2.
 
 ## Files

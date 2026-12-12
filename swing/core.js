@@ -26,8 +26,22 @@ export function bodyFrame(p) {
   const wr = mid(p[15], p[16]);
   const an = mid(p[27], p[28]);
   const torso = Math.hypot(sh.x - hp.x, sh.y - hp.y);
-  return { sh, hp, wr, an, nose: p[0], torso, vis: Math.min(sh.v, hp.v) };
+  return {
+    sh, hp, wr, an, nose: p[0], torso, vis: Math.min(sh.v, hp.v),
+    // Individual sides, for trail-arm measurements. Index 0 = left, 1 = right.
+    elb: [p[13], p[14]], hip: [p[23], p[24]],
+  };
 }
+
+// Trail side for a down-the-line view: a golfer facing right is right-handed, so the
+// trail (right) side is nearest the camera. Returns 1 (right) or 0 (left).
+export const trailSide = (dir) => (dir > 0 ? 1 : 0);
+
+// The faults the app can measure, and what makes each one "better".
+export const FAULTS = {
+  ee: { name: 'Early extension', short: 'early extension', more: 'More extension', less: 'Less extension' },
+  elbow: { name: 'Trail elbow: stuck vs in front', short: 'trail elbow', more: 'More stuck', less: 'More in front' },
+};
 
 // Forward spine tilt from vertical, in degrees. dir = +1 if golfer faces right in frame.
 export function spineTilt(f, dir) {
@@ -206,7 +220,29 @@ export class SwingDetector {
   }
 }
 
-// Turn a captured swing into early-extension measurements.
+// Delivery position: on the way down, the moment the hands drop to hip height. The arm
+// moves fast here, so interpolate between the two frames that straddle that moment.
+// Returns the trail elbow's position relative to the trail hip, toward the ball, in torso lengths.
+export function delivery(fr, from, to, torso, dir, level = 0) {
+  const side = trailSide(dir);
+  const gap = (x) => (dir * (x.f.elb[side].x - x.f.hip[side].x)) / torso;
+  for (let i = Math.max(1, from + 1); i <= to && i < fr.length; i++) {
+    const a = fr[i - 1], b = fr[i];
+    const ha = handH(a.f, torso), hb = handH(b.f, torso);
+    if (ha > level && hb <= level) {
+      const k = (ha - level) / (ha - hb || 1);
+      return {
+        t: a.t + (b.t - a.t) * k,
+        gap: gap(a) + (gap(b) - gap(a)) * k,
+        vis: Math.min(a.f.elb[side].v ?? 1, b.f.elb[side].v ?? 1),
+        hipX: a.f.hip[side].x + (b.f.hip[side].x - a.f.hip[side].x) * k,
+      };
+    }
+  }
+  return null;
+}
+
+// Turn a captured swing into measurements for every fault the app knows.
 // opts: { dir (+1/-1 or null for auto), audioPeaks: [ms timestamps] }
 export function analyzeSwing(s, opts = {}) {
   const dir = opts.dir || snapDir(s.addr);
@@ -236,6 +272,7 @@ export function analyzeSwing(s, opts = {}) {
   const hpX = avg(win.map((x) => x.f.hp.x));
   const tilt = avg(win.map((x) => spineTilt(x.f, dir)));
   const addrTilt = snapTilt(s.addr, dir);
+  const dl = delivery(fr, ti, impact, torso, dir);
   return {
     dir,
     hipThrust: (dir * (hpX - s.addr.hpX)) / torso, // + = hips moved toward the ball (torso lengths)
@@ -249,28 +286,56 @@ export function analyzeSwing(s, opts = {}) {
     hasSound: peak != null,
     vis: avg(win.map((x) => x.f.vis)),
     torsoPx: torso,
+    // + = trail elbow in front of the trail hip (toward the ball) at delivery; null if not seen.
+    elbowGap: dl ? dl.gap : null,
+    elbowVis: dl ? dl.vis : null,
+    deliveryT: dl ? dl.t : null,
+    deliveryHipX: dl ? dl.hipX : null,
   };
 }
 
 // Baseline statistics, with floors so a very consistent baseline doesn't make noise look huge.
-export const FLOORS = { hip: 0.04, spine: 1.5 };
+export const FLOORS = { hip: 0.04, spine: 1.5, elbow: 0.04 };
+function stat(vals, floor) {
+  const v = vals.filter((x) => x != null && isFinite(x));
+  return v.length ? { mean: avg(v), sd: Math.max(sd(v), floor), n: v.length } : null;
+}
 export function baselineStats(ms) {
-  const h = ms.map((m) => m.hipThrust), s = ms.map((m) => m.spineLoss);
   return {
     n: ms.length,
-    hip: { mean: avg(h), sd: Math.max(sd(h), FLOORS.hip) },
-    spine: { mean: avg(s), sd: Math.max(sd(s), FLOORS.spine) },
+    hip: stat(ms.map((m) => m.hipThrust), FLOORS.hip),
+    spine: stat(ms.map((m) => m.spineLoss), FLOORS.spine),
+    elbow: stat(ms.map((m) => m.elbowGap), FLOORS.elbow),
   };
 }
 
-// Real change vs baseline in "baseline variations". Positive = better (less early extension).
-export function realScore(m, base, metric = 'combined', bands = [1, 2]) {
-  const zh = (m.hipThrust - base.hip.mean) / base.hip.sd;
-  const zs = (m.spineLoss - base.spine.mean) / base.spine.sd;
-  const z = -(metric === 'hip' ? zh : metric === 'spine' ? zs : (zh + zs) / 2);
+// Readings no real swing produces: these point to a mishit or a tracking glitch.
+// Big intentional changes are what practice is for, so they are NOT outliers.
+export function implausible(m, fault) {
+  if (fault === 'elbow') return Math.abs(m.elbowGap) > 1;
+  return Math.abs(m.hipThrust) > 0.8 || Math.abs(m.spineLoss) > 30;
+}
+
+// Real change vs baseline in "baseline variations". Positive = better.
+// opts: { fault: 'ee' | 'elbow', metric: 'combined' | 'hip' | 'spine' (early extension only), bands }
+// Returns null when the swing lacks the measurement this fault needs.
+export function realScore(m, base, opts = {}) {
+  const { fault = 'ee', metric = 'combined', bands = [1, 2] } = opts;
+  let z, out;
+  if (fault === 'elbow') {
+    if (m.elbowGap == null || !base.elbow) return null;
+    const ze = (m.elbowGap - base.elbow.mean) / base.elbow.sd; // + = more in front = better
+    z = ze;
+    out = { ze, outlier: implausible(m, 'elbow') || Math.abs(ze) > 12 };
+  } else {
+    const zh = (m.hipThrust - base.hip.mean) / base.hip.sd;
+    const zs = (m.spineLoss - base.spine.mean) / base.spine.sd;
+    z = -(metric === 'hip' ? zh : metric === 'spine' ? zs : (zh + zs) / 2);
+    out = { zh, zs, outlier: implausible(m, 'ee') || Math.abs(zh) > 12 || Math.abs(zs) > 12 };
+  }
   const a = Math.abs(z);
   const band = Math.sign(z) * (a < bands[0] ? 0 : a < bands[1] ? 1 : 2) || 0;
-  return { z, zh, zs, band, outlier: Math.abs(zh) > 4 || Math.abs(zs) > 4 };
+  return { z, band, ...out };
 }
 
 // Calibration across rated practice swings.

@@ -18,9 +18,13 @@
   <header class="hero">
     <div class="hero-text">
       <h1>Feel vs Real</h1>
-      <p class="lede">Work on early extension. Rate how each swing felt, then see how much actually changed.</p>
+      <p class="lede">Work on early extension or a stuck trail elbow. Rate how each swing felt, then see how much actually changed.</p>
+      <div class="field">
+        <span>What are you working on?</span>
+        <div id="faultPick" class="seg" role="radiogroup" aria-label="Fault"></div>
+      </div>
       <label class="field">
-        <span>What feel are you working on?</span>
+        <span>Your feel or cue</span>
         <input id="cue" type="text" placeholder="e.g. keep my butt on the wall" autocomplete="off">
       </label>
       <button id="startBtn" class="btn primary big" type="button">Start session</button>
@@ -47,7 +51,7 @@
   <section class="band">
     <h2>Camera setup</h2>
     <ol class="steps">
-      <li><b>Down the line.</b> Phone behind you, looking along your target line.</li>
+      <li><b>Down the line</b> for both faults. Phone behind you, looking along your target line.</li>
       <li><b>Hand height,</b> about 3–4 m (10–13 ft) back, on a tripod.</li>
       <li><b>Whole body in frame,</b> with room above your head for the club.</li>
       <li>The app checks each of these live and tells you what to fix.</li>
@@ -136,11 +140,12 @@
     <div class="replay-ctl">
       <button data-r="addr" class="btn small" type="button">Address</button>
       <button data-r="top" class="btn small" type="button">Top</button>
+      <button data-r="delivery" class="btn small" type="button">Delivery</button>
       <button data-r="impact" class="btn small" type="button">Impact</button>
       <span class="spacer"></span>
       <button data-r="close" class="btn small" type="button">Close</button>
     </div>
-    <p class="muted small">Dashed line: your hip position at address. Yellow: spine at address. White: now.</p>
+    <p class="muted small">Dashed line: your hip position at address. Yellow: spine at address. White: spine now. Blue: trail hip line and trail elbow.</p>
   </div>
 </div>
 
