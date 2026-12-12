@@ -1,0 +1,117 @@
+// Run: node --test swing/test/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { SwingDetector, analyzeSwing, bodyFrame, baselineStats, realScore, insights } from '../core.js';
+
+// Synthetic down-the-line golfer facing `dir`, 30 fps. thrust: hip move toward ball at
+// impact (torso lengths); loss: spine-angle degrees lost at impact.
+function synthSwing({ dir = 1, thrust = 0, loss = 0, noise = 0.5, t0 = 0, addrMs = 1500, seed = 1 } = {}) {
+  let r = seed;
+  const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647 - 0.5) * 2 * noise;
+  const T = 200, frames = [];
+  const lerp = (a, b, k) => a + (b - a) * Math.min(1, Math.max(0, k));
+  const end = addrMs + 2200;
+  for (let ms = 0; ms <= end; ms += 33) {
+    let h, k = 0;
+    const bs = addrMs, top = bs + 900, imp = top + 250, fin = imp + 350;
+    if (ms < bs) h = -0.5;
+    else if (ms < top) h = lerp(-0.5, 1.6, (ms - bs) / 900);
+    else if (ms < imp) { h = lerp(1.6, -0.5, (ms - top) / 250); k = (ms - top) / 250; }
+    else if (ms < fin) { h = lerp(-0.5, 1.4, (ms - imp) / 350); k = 1; }
+    else { h = 1.4; k = 1; }
+    const hp = { x: 400 + dir * thrust * T * k + rnd(), y: 600 + rnd() };
+    const a = ((40 - loss * k) * Math.PI) / 180;
+    const sh = { x: hp.x + dir * Math.sin(a) * T + rnd(), y: hp.y - Math.cos(a) * T + rnd() };
+    const p = Array.from({ length: 33 }, () => ({ x: 0, y: 0, v: 1 }));
+    p[0] = { x: sh.x + dir * 40, y: sh.y - 30, v: 1 };
+    p[11] = p[12] = { ...sh, v: 1 };
+    p[23] = p[24] = { ...hp, v: 1 };
+    p[15] = p[16] = { x: hp.x + dir * 120 + rnd(), y: hp.y - h * T + rnd(), v: 1 };
+    p[27] = p[28] = { x: 400, y: 950, v: 1 };
+    frames.push({ t: t0 + ms, f: bodyFrame(p) });
+  }
+  return frames;
+}
+
+function run(frames, det = new SwingDetector()) {
+  const evs = [];
+  for (const fr of frames) for (const e of det.push(fr)) evs.push(e);
+  return evs;
+}
+
+test('detects one swing and measures known early extension (facing right)', () => {
+  const evs = run(synthSwing({ thrust: 0.2, loss: 8 }));
+  assert.deepEqual(evs.map((e) => e.type), ['address', 'swingStart', 'down', 'finish', 'complete']);
+  const m = analyzeSwing(evs.at(-1).swing);
+  assert.equal(m.dir, 1);
+  assert.ok(Math.abs(m.hipThrust - 0.2) < 0.03, `hipThrust ${m.hipThrust}`);
+  assert.ok(Math.abs(m.spineLoss - 8) < 1.2, `spineLoss ${m.spineLoss}`);
+  assert.equal(m.impactSrc, 'pose');
+});
+
+test('works mirrored (left-handed / facing left)', () => {
+  const evs = run(synthSwing({ dir: -1, thrust: 0.15, loss: 5 }));
+  const m = analyzeSwing(evs.at(-1).swing);
+  assert.equal(m.dir, -1);
+  assert.ok(Math.abs(m.hipThrust - 0.15) < 0.03);
+  assert.ok(Math.abs(m.spineLoss - 5) < 1.2);
+});
+
+test('audio peak near impact is used for impact timing', () => {
+  const evs = run(synthSwing({ thrust: 0.1 }));
+  const s = evs.at(-1).swing;
+  const m0 = analyzeSwing(s);
+  const m = analyzeSwing(s, { audioPeaks: [m0.impactT - 20, 100] });
+  assert.equal(m.impactSrc, 'sound');
+  assert.ok(m.hasSound);
+});
+
+test('waggle without full backswing does not trigger a swing', () => {
+  const det = new SwingDetector();
+  const frames = synthSwing({ addrMs: 3000 }).filter((x) => x.t < 2900);
+  // add a waggle: hands up to hip height and back
+  frames.forEach((x) => { if (x.t > 1600 && x.t < 2000) x.f.wr.y -= 120; });
+  const evs = run(frames, det);
+  assert.ok(!evs.some((e) => e.type === 'swingStart'));
+  assert.equal(det.state, 'address');
+});
+
+test('detector ignores frames in cooldown until resumed, then catches the next swing', () => {
+  const det = new SwingDetector();
+  const a = run(synthSwing({ seed: 2 }), det);
+  assert.equal(a.at(-1).type, 'complete');
+  const b = run(synthSwing({ t0: 10000, seed: 3 }), det);
+  assert.equal(b.length, 0);
+  det.resume();
+  const c = run(synthSwing({ t0: 20000, seed: 4 }), det);
+  assert.equal(c.at(-1).type, 'complete');
+});
+
+test('manual save finds a swing in history', () => {
+  const det = new SwingDetector({ topTimeout: 100 }); // force auto-detection to give up
+  run(synthSwing({ thrust: 0.2, loss: 6 }), det);
+  const s = det.fromHistory();
+  assert.ok(s);
+  const m = analyzeSwing(s);
+  assert.ok(Math.abs(m.hipThrust - 0.2) < 0.04);
+});
+
+test('scoring against baseline and calibration insights', () => {
+  const base = baselineStats([0.18, 0.2, 0.22, 0.19, 0.21].map((h, i) => ({ hipThrust: h, spineLoss: 7 + i * 0.5 })));
+  const better = realScore({ hipThrust: 0.05, spineLoss: 3 }, base);
+  assert.ok(better.z > 2 && better.band === 2);
+  const same = realScore({ hipThrust: 0.2, spineLoss: 8 }, base);
+  assert.equal(same.band, 0);
+  const worse = realScore({ hipThrust: 0.3, spineLoss: 10 }, base);
+  assert.ok(worse.band < 0);
+  const sw = [
+    { phase: 'practice', feel: 2, real: better },
+    { phase: 'practice', feel: 2, real: same },
+    { phase: 'practice', feel: 0, real: worse },
+  ];
+  const ins = insights(sw);
+  assert.equal(ins.n, 3);
+  assert.equal(ins.match, 0.5);
+  assert.equal(ins.sameButWorse, 1);
+  assert.ok(ins.ratio > 0);
+});

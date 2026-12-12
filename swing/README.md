@@ -1,0 +1,34 @@
+# Feel vs Real: early extension trainer (prototype)
+
+A browser app that measures early extension from a down-the-line phone camera and compares
+it with how each swing *felt*.
+
+## How a session works
+1. **Setup:** put the phone behind you, down the line. Live checks cover body in frame,
+   distance, room above your head, angle, camera height, level, light and impact sound,
+   with voice prompts. Once everything is green for about 2 s, it starts on its own.
+2. **Baseline:** hit 5 normal swings (the number is a setting). Each swing is captured
+   automatically: address → backswing → impact → finish.
+3. **Practice:** after each swing, rate the feel against baseline (−2 … +2). The app shows the real
+   change, measured in units of your own baseline variation.
+4. **Insights:** a felt-vs-real chart, your feel-to-real ratio, how often your feel got the
+   direction right, and blind spots. Export as JSON (including per-frame keypoints) or CSV.
+
+## What "real" is
+- **Hip thrust:** how far the mid-hip moves toward the ball from address to impact, in torso
+  lengths (shown in cm or inches if you enter your height).
+- **Spine angle lost:** forward tilt at address minus forward tilt at impact, in degrees.
+- A **score** of 1 means one baseline standard deviation better (less extension).
+  Bands: under 1 = same, 1–2 = ±1, over 2 = ±2.
+
+## Files
+- `core.js`: pure logic covering the swing state machine, metrics, scoring and calibration.
+  Unit tests: `node --test swing/test/core.test.mjs`
+- `app.js`: camera, MediaPipe Pose, audio impact detection, clip recording, setup assistant, UI.
+- `index.html`, `style.css`
+
+## Notes
+- Everything runs on the device. MediaPipe Tasks Vision 1.2.3 loads from jsDelivr, and the
+  pose model from Google's model storage.
+- The camera needs HTTPS: GitHub Pages works, a local `file://` page does not.
+- On iPhone, Safari gives 30–60 fps, not slo-mo. That's fine for hip and spine measurements.
