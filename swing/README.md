@@ -1,7 +1,7 @@
 # Feel vs Real: early extension trainer (prototype)
 
 A browser app that measures swing faults from a down-the-line phone camera and compares
-them with how each swing *felt*. Faults: **early extension** and **trail elbow stuck vs in front**.
+them with how each swing *felt*. Faults: **early extension**, **trail elbow stuck vs in front**, and **head dips / head rises in the backswing**.
 
 ## How a session works
 1. **Setup:** put the phone behind you, down the line. Live checks cover body in frame,
@@ -27,8 +27,14 @@ them with how each swing *felt*. Faults: **early extension** and **trail elbow s
   negative means stuck behind. The two frames around that moment are interpolated. Right-handed
   golfers (facing right on screen) use the right elbow and hip.
 
+### Head dips / rises
+- **Head point:** the average of whichever of nose, eyes and ears are clearly visible.
+- **Dip (or rise):** the largest downward (or upward) movement of the head from address to the top,
+  smoothed over 3 frames, in torso lengths. Head height at the top and forward/back movement are
+  also recorded.
+
 ### Scoring
-- A **score** of 1 means one baseline standard deviation better (less extension, or elbow more in front).
+- A **score** of 1 means one baseline standard deviation better (less extension, elbow more in front, or less head dip/rise).
   Bands: under 1 = same, 1–2 = ±1, over 2 = ±2.
 
 ## Files

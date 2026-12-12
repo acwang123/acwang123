@@ -5,7 +5,7 @@ import { SwingDetector, analyzeSwing, bodyFrame, baselineStats, realScore, insig
 
 // Synthetic down-the-line golfer facing `dir`, 30 fps. thrust: hip move toward ball at
 // impact (torso lengths); loss: spine-angle degrees lost at impact.
-function synthSwing({ dir = 1, thrust = 0, loss = 0, elbow = 0.1, noise = 0.5, t0 = 0, addrMs = 1500, seed = 1 } = {}) {
+function synthSwing({ dir = 1, thrust = 0, loss = 0, elbow = 0.1, headDy = 0, noise = 0.5, t0 = 0, addrMs = 1500, seed = 1 } = {}) {
   let r = seed;
   const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647 - 0.5) * 2 * noise;
   const T = 200, frames = [];
@@ -23,7 +23,10 @@ function synthSwing({ dir = 1, thrust = 0, loss = 0, elbow = 0.1, noise = 0.5, t
     const a = ((40 - loss * k) * Math.PI) / 180;
     const sh = { x: hp.x + dir * Math.sin(a) * T + rnd(), y: hp.y - Math.cos(a) * T + rnd() };
     const p = Array.from({ length: 33 }, () => ({ x: 0, y: 0, v: 1 }));
-    p[0] = { x: sh.x + dir * 40, y: sh.y - 30, v: 1 };
+    // Head moves headDy torso lengths (+ = down) over the backswing, peaking at the top.
+    const kb = ms < bs ? 0 : ms < bs + 900 ? (ms - bs) / 900 : 1;
+    p[0] = { x: sh.x + dir * 40, y: sh.y - 30 + headDy * T * kb, v: 1 };
+    for (const i of [2, 5, 7, 8]) p[i] = { ...p[0], v: i === 2 || i === 7 ? 0.9 : 0.3 };
     p[11] = p[12] = { ...sh, v: 1 };
     p[23] = p[24] = { ...hp, v: 1 };
     p[15] = p[16] = { x: hp.x + dir * 120 + rnd(), y: hp.y - h * T + rnd(), v: 1 };
@@ -120,6 +123,19 @@ test('elbow scoring: more in front than baseline is better', () => {
   // A big deliberate change is not an outlier; an impossible reading is.
   assert.equal(realScore({ elbowGap: 0.3 }, base, { fault: 'elbow' }).outlier, false);
   assert.equal(realScore({ elbowGap: 1.6 }, base, { fault: 'elbow' }).outlier, true);
+});
+
+test('head dip and rise through the backswing', () => {
+  for (const headDy of [0.15, -0.12, 0]) {
+    const evs = run(synthSwing({ headDy, thrust: 0.1 }));
+    const m = analyzeSwing(evs.at(-1).swing);
+    const dip = Math.max(headDy, 0), rise = Math.max(-headDy, 0);
+    assert.ok(Math.abs(m.headDip - dip) < 0.02, `headDy ${headDy}: dip ${m.headDip}`);
+    assert.ok(Math.abs(m.headRise - rise) < 0.02, `headDy ${headDy}: rise ${m.headRise}`);
+  }
+  const base = baselineStats([0.1, 0.12, 0.08, 0.11, 0.09].map((d) => ({ hipThrust: 0.2, spineLoss: 7, headDip: d, headRise: 0 })));
+  assert.equal(realScore({ headDip: 0.0 }, base, { fault: 'headDip' }).band, 2); // much less dip = better
+  assert.ok(realScore({ headDip: 0.2 }, base, { fault: 'headDip' }).band < 0);
 });
 
 test('scoring against baseline and calibration insights', () => {

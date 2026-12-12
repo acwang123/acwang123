@@ -205,6 +205,7 @@ function newSession() {
   };
 }
 const faultOf = (sess) => sess?.fault || 'ee';
+const isHead = (f) => f === 'headDip' || f === 'headRise';
 const F = () => C.FAULTS[faultOf(session)];
 const dirFor = () => (S.hand === 'right' ? 1 : S.hand === 'left' ? -1 : null);
 const liveSwings = () => session.swings.filter((s) => !s.discarded);
@@ -373,7 +374,9 @@ function draw(lms, f) {
   if (lms) drawSkeleton(ctx, r, lms);
   if (mode === 'live' && det?.addr && vw) {
     const dir = dirFor() || session.dir || C.snapDir(det.addr);
-    drawRefs(ctx, r, det.swing?.addr || det.addr, vw, vh, dir, ['backswing', 'through', 'finishing'].includes(det.state) ? lms : null);
+    const ad = det.swing?.addr || det.addr, live = ['backswing', 'through', 'finishing'].includes(det.state) ? lms : null;
+    if (isHead(faultOf(session))) drawHead(ctx, r, ad, vw, vh, live);
+    else drawRefs(ctx, r, ad, vw, vh, dir, live);
   }
 }
 
@@ -460,6 +463,10 @@ async function handleSwing(s) {
     toast("Couldn't see your trail elbow on the way down. Not counted.");
     return resumeDetect();
   }
+  if (isHead(faultOf(session)) && (m.headDip == null || m.headVis < 0.5)) {
+    toast("Couldn't see your head clearly in the backswing. Not counted.");
+    return resumeDetect();
+  }
   if (!session.dir) session.dir = m.dir;
   const sw = {
     i: session.swings.length + 1, phase: session.phase, round: session.round, t: Date.now(), m, feel: null, real: null,
@@ -497,7 +504,12 @@ function finishBaseline() {
 }
 
 function elbowWhere(v) { return `${fmtLen(Math.abs(v))} ${v >= 0 ? 'in front of' : 'behind'} your trail hip`; }
+function headWhere(v, word) { return `${fmtLen(Math.abs(v))} ${word}`; }
 function baselineText(b, fault, sep = ' ') {
+  if (isHead(fault)) {
+    const st = b[fault], w = fault === 'headDip' ? 'down' : 'up';
+    return st ? `Normal head movement ${w} in the backswing: <b>${headWhere(st.mean, '')}</b> (± ${fmtLen(st.sd)})` : 'Head not measured.';
+  }
   if (fault === 'elbow') return b.elbow ? `Normal trail elbow at delivery: <b>${elbowWhere(b.elbow.mean)}</b> (± ${fmtLen(b.elbow.sd)})` : 'Trail elbow not measured.';
   return `Normal hip movement toward the ball: <b>${fmtLen(b.hip.mean)}</b> (± ${fmtLen(b.hip.sd)})${sep}Normal spine angle lost: <b>${b.spine.mean.toFixed(1)}°</b> (± ${b.spine.sd.toFixed(1)}°)`;
 }
@@ -576,7 +588,17 @@ function reveal(sw) {
 function cls(v) { return v > 0 ? 'pos-c' : v < 0 ? 'neg-c' : ''; }
 function describe(sw) {
   const b = session.base, m = sw.m;
-  if (faultOf(session) === 'elbow') {
+  const fk = faultOf(session);
+  if (isHead(fk)) {
+    const d = m[fk] - b[fk].mean, w = fk === 'headDip' ? 'dip' : 'rise';
+    const ch = Math.abs(d) < b[fk].sd * 0.5 ? 'About the same as baseline'
+      : `${fmtLen(Math.abs(d))} ${d > 0 ? 'more' : 'less'} ${w} than baseline`;
+    const top = m.headAtTop;
+    const at = top == null ? '' : Math.abs(top) < 0.015 ? ' At the top your head was at about the same height as at address.'
+      : ` At the top your head was ${fmtLen(Math.abs(top))} ${top > 0 ? 'lower' : 'higher'} than at address.`;
+    return `${ch}.${at}`;
+  }
+  if (fk === 'elbow') {
     const d = m.elbowGap - b.elbow.mean;
     const ch = Math.abs(d) < b.elbow.sd * 0.5 ? 'About the same as baseline'
       : `${fmtLen(Math.abs(d))} ${d > 0 ? 'more in front' : 'more stuck'} than baseline`;
@@ -608,7 +630,15 @@ function resultInner(sw) {
   }
   if (S.detail === 'detailed') {
     const b = session.base, m = sw.m;
-    if (faultOf(session) === 'elbow') {
+    const fk = faultOf(session);
+    if (isHead(fk)) {
+      h += `<table><tr><th>Measure</th><th>This swing</th><th>Baseline</th><th>z</th></tr>
+      <tr><td>Head ${fk === 'headDip' ? 'dip' : 'rise'} (peak)</td><td>${fmtLen(m[fk])}</td><td>${fmtLen(b[fk].mean)} ± ${fmtLen(b[fk].sd)}</td><td>${sw.real.zd.toFixed(2)}</td></tr>
+      <tr><td>Head at top</td><td colspan="3">${fmtLen(Math.abs(m.headAtTop))} ${m.headAtTop > 0 ? 'lower' : 'higher'}; ${fmtLen(Math.abs(m.headFwd))} ${m.headFwd > 0 ? 'toward' : 'away from'} the ball</td></tr>
+      <tr><td>Head confidence</td><td colspan="3">${Math.round((m.headVis ?? 0) * 100)}%</td></tr></table>`;
+      return h;
+    }
+    if (fk === 'elbow') {
       h += `<table><tr><th>Measure</th><th>This swing</th><th>Baseline</th><th>z</th></tr>
       <tr><td>Trail elbow vs hip</td><td>${fmtLen(m.elbowGap)}</td><td>${fmtLen(b.elbow.mean)} ± ${fmtLen(b.elbow.sd)}</td><td>${sw.real.ze.toFixed(2)}</td></tr>
       <tr><td>Elbow confidence</td><td colspan="3">${Math.round((m.elbowVis ?? 0) * 100)}%</td></tr>
@@ -699,7 +729,7 @@ const rvideo = $('#rvideo'), roverlay = $('#roverlay');
 function openReplay(sw) {
   if (!sw.clip) return;
   const url = URL.createObjectURL(sw.clip.blob);
-  rp = { sw, url, raf: 0 };
+  rp = { sw, url, raf: 0, sess: insSess };
   rvideo.src = url;
   rvideo.playbackRate = +$('#rspeed').value;
   $('#replay').hidden = false;
@@ -728,8 +758,28 @@ function drawReplay() {
   const a = sw.frames.length ? findAddr(sw) : null;
   const cur = best && Math.abs(best.t - t) < 120 ? best.raw : null;
   if (a && vw) drawRefs(ctx, r, a, vw, vh, sw.m.dir, cur);
-  if (cur) drawTrail(ctx, r, cur, sw.m.dir);
+  const fk = faultOf(session || rp.sess);
+  if (cur && fk === 'elbow') drawTrail(ctx, r, cur, sw.m.dir);
+  if (a && vw && isHead(fk)) drawHead(ctx, r, a, vw, vh, cur);
   if (best && Math.abs(best.t - t) < 120) drawSkeleton(ctx, r, best.raw, 'rgba(255,255,255,.75)');
+}
+function drawHead(ctx, r, addr, vw, vh, lms) {
+  // Horizontal line at the head's address height, and the current head position.
+  if (addr.headY == null) return;
+  const y = r.y + (addr.headY / vh) * r.h;
+  ctx.setLineDash([8, 8]);
+  ctx.strokeStyle = 'rgba(120,220,255,.95)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(r.x, y); ctx.lineTo(r.x + r.w, y); ctx.stroke();
+  ctx.setLineDash([]);
+  if (lms) {
+    const pts = [0, 2, 5, 7, 8].map((i) => lms[i]).filter((q) => (q.visibility ?? 1) > 0.5);
+    if (pts.length) {
+      const hx = pts.reduce((a, q) => a + q.x, 0) / pts.length, hy = pts.reduce((a, q) => a + q.y, 0) / pts.length;
+      ctx.fillStyle = 'rgba(120,220,255,1)';
+      ctx.beginPath(); ctx.arc(r.x + hx * r.w, r.y + hy * r.h, 8, 0, 7); ctx.fill();
+    }
+  }
 }
 function drawTrail(ctx, r, lms, dir) {
   // Vertical line through the trail hip, and the trail elbow highlighted.
@@ -747,7 +797,7 @@ function findAddr(sw) {
   const near = sw.frames.filter((x) => x.f && x.t <= sw.m.addrT && x.t > sw.m.addrT - 450);
   if (!near.length) return null;
   const avg = (fn) => near.reduce((s, x) => s + fn(x.f), 0) / near.length;
-  sw._addr = { hpX: avg((f) => f.hp.x), hpY: avg((f) => f.hp.y), shX: avg((f) => f.sh.x), shY: avg((f) => f.sh.y), torso: avg((f) => f.torso) };
+  sw._addr = { hpX: avg((f) => f.hp.x), hpY: avg((f) => f.hp.y), shX: avg((f) => f.sh.x), shY: avg((f) => f.sh.y), torso: avg((f) => f.torso), headY: avg((f) => f.head?.y ?? f.nose.y) };
   return sw._addr;
 }
 function closeReplay() {
@@ -801,14 +851,16 @@ function exportJSON(sess) {
   download(`feel-vs-real-${sess.id}.json`, JSON.stringify(full), 'application/json');
 }
 function exportCSV(sess) {
-  const head = ['fault', 'swing', 'phase', 'round', 'time', 'feel', 'real_band', 'real_z', 'hip_thrust_torso', 'spine_loss_deg', 'elbow_gap_torso', 'impact_src', 'sound', 'outlier', 'discarded'];
+  const head = ['fault', 'swing', 'phase', 'round', 'time', 'feel', 'real_band', 'real_z', 'hip_thrust_torso', 'spine_loss_deg', 'elbow_gap_torso', 'head_dip_torso', 'head_rise_torso', 'head_fwd_torso', 'impact_src', 'sound', 'outlier', 'discarded'];
   const rows = sess.swings.map((s) => [faultOf(sess), s.i, s.phase, s.round, new Date(s.t).toISOString(), s.feel ?? '', s.real?.band ?? '', s.real?.z?.toFixed(3) ?? '',
-    s.m.hipThrust.toFixed(4), s.m.spineLoss.toFixed(2), s.m.elbowGap?.toFixed(4) ?? '', s.m.impactSrc, s.m.hasSound ? 1 : 0, s.real?.outlier ? 1 : 0, s.discarded ? 1 : 0]);
+    s.m.hipThrust.toFixed(4), s.m.spineLoss.toFixed(2), s.m.elbowGap?.toFixed(4) ?? '', s.m.headDip?.toFixed(4) ?? '', s.m.headRise?.toFixed(4) ?? '', s.m.headFwd?.toFixed(4) ?? '', s.m.impactSrc, s.m.hasSound ? 1 : 0, s.real?.outlier ? 1 : 0, s.discarded ? 1 : 0]);
   download(`feel-vs-real-${sess.id}.csv`, [head, ...rows].map((r) => r.join(',')).join('\n'), 'text/csv');
 }
 
 // ---------- insights ----------
+let insSess = null;
 function openInsights(sess) {
+  insSess = sess;
   show('insights');
   const d = new Date(sess.start);
   $('#insTitle').textContent = `${C.FAULTS[faultOf(sess)].name} · ${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${sess.cue ? ' · ' + sess.cue : ''}`;
@@ -828,8 +880,10 @@ function openInsights(sess) {
     hip: ['Hips', (m) => fmtLen(m.hipThrust)],
     spine: ['Spine', (m) => m.spineLoss.toFixed(1) + '°'],
     elbow: ['Elbow', (m) => (m.elbowGap == null ? '–' : fmtLen(m.elbowGap))],
+    head: ['Head ↓ / ↑', (m) => (m.headDip == null ? '–' : `${fmtLen(m.headDip)} / ${fmtLen(m.headRise)}`)],
   };
-  const cols = (faultOf(sess) === 'elbow' ? ['elbow', 'hip', 'spine'] : ['hip', 'spine', 'elbow']).map((k) => COL[k]);
+  const fo = faultOf(sess);
+  const cols = (fo === 'elbow' ? ['elbow', 'hip', 'spine', 'head'] : isHead(fo) ? ['head', 'hip', 'elbow'] : ['hip', 'spine', 'elbow', 'head']).map((k) => COL[k]);
   $('#insBody').innerHTML = `
     ${ins.n ? `<div class="tiles">${tiles.map(([n, p]) => `<div class="tile"><div class="num">${n}</div><p>${p}</p></div>`).join('')}</div>`
       : '<p class="muted">No rated practice swings yet. Finish a baseline, then rate a few swings to see your calibration.</p>'}
@@ -914,7 +968,7 @@ function endSession() {
 function renderFault() {
   $('#faultPick').innerHTML = Object.entries(C.FAULTS).map(([k, f]) =>
     `<button type="button" role="radio" aria-checked="${S.fault === k}" data-f="${k}" class="seg-btn${S.fault === k ? ' on' : ''}">${f.name}</button>`).join('');
-  $('#cue').placeholder = S.fault === 'elbow' ? 'e.g. elbow to my front pocket' : 'e.g. keep my butt on the wall';
+  $('#cue').placeholder = { elbow: 'e.g. elbow to my front pocket', headDip: 'e.g. keep my chin up', headRise: 'e.g. stay down, keep my height' }[S.fault] || 'e.g. keep my butt on the wall';
   const sel = document.querySelector('#settings select[data-k="fault"]');
   if (sel) sel.value = S.fault;
 }

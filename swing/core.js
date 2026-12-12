@@ -19,6 +19,15 @@ export function toPx(lms, w, h) {
   return lms.map((p) => ({ x: p.x * w, y: p.y * h, v: p.visibility ?? 1 }));
 }
 
+// Head position: the average of whichever of nose, eyes and ears are clearly visible
+// (from down the line the far side is often hidden). Falls back to the nose.
+const HEAD = [0, 2, 5, 7, 8];
+function headPoint(p) {
+  const pts = HEAD.map((i) => p[i]).filter((q) => (q.v ?? 1) > 0.5);
+  if (!pts.length) return { x: p[0].x, y: p[0].y, v: p[0].v ?? 0 };
+  return { x: avg(pts.map((q) => q.x)), y: avg(pts.map((q) => q.y)), v: Math.max(...pts.map((q) => q.v ?? 1)) };
+}
+
 // Summarize a pixel-space pose into the points the analysis uses.
 export function bodyFrame(p) {
   const sh = mid(p[11], p[12]);
@@ -30,6 +39,7 @@ export function bodyFrame(p) {
     sh, hp, wr, an, nose: p[0], torso, vis: Math.min(sh.v, hp.v),
     // Individual sides, for trail-arm measurements. Index 0 = left, 1 = right.
     elb: [p[13], p[14]], hip: [p[23], p[24]],
+    head: headPoint(p),
   };
 }
 
@@ -41,6 +51,8 @@ export const trailSide = (dir) => (dir > 0 ? 1 : 0);
 export const FAULTS = {
   ee: { name: 'Early extension', short: 'early extension', more: 'More extension', less: 'Less extension' },
   elbow: { name: 'Trail elbow: stuck vs in front', short: 'trail elbow', more: 'More stuck', less: 'More in front' },
+  headDip: { name: 'Head dips in backswing', short: 'head dip', more: 'More dip', less: 'Less dip' },
+  headRise: { name: 'Head rises in backswing', short: 'head rise', more: 'More rise', less: 'Less rise' },
 };
 
 // Forward spine tilt from vertical, in degrees. dir = +1 if golfer faces right in frame.
@@ -66,6 +78,8 @@ function snapshot(frames) {
     shY: avg(frames.map((x) => x.f.sh.y)),
     noseX: avg(frames.map((x) => x.f.nose.x)),
     wrH: avg(frames.map((x) => handH(x.f, torso))),
+    headX: avg(frames.map((x) => x.f.head?.x ?? x.f.nose.x)),
+    headY: avg(frames.map((x) => x.f.head?.y ?? x.f.nose.y)),
     torso,
   };
 }
@@ -242,6 +256,23 @@ export function delivery(fr, from, to, torso, dir, level = 0) {
   return null;
 }
 
+// Head movement through the backswing (address to top), smoothed over 3 frames so one
+// jittery frame can't set the peak. Image y points down, so + dy = head lower.
+export function headMotion(fr, addr, ti, torso, dir) {
+  const seg = fr.filter((x) => x.t >= addr.t && x.t <= fr[ti].t && x.f.head && (x.f.head.v ?? 1) > 0.5);
+  if (seg.length < 3) return null;
+  const dy = seg.map((x) => (x.f.head.y - addr.headY) / torso);
+  const sm = dy.map((_, i) => avg(dy.slice(Math.max(0, i - 1), i + 2)));
+  const last = seg.slice(-2);
+  return {
+    dip: Math.max(...sm),
+    rise: Math.max(...sm.map((v) => -v)),
+    atTop: avg(last.map((x) => (x.f.head.y - addr.headY) / torso)),
+    fwd: avg(last.map((x) => (dir * (x.f.head.x - addr.headX)) / torso)),
+    vis: avg(seg.map((x) => x.f.head.v ?? 1)),
+  };
+}
+
 // Turn a captured swing into measurements for every fault the app knows.
 // opts: { dir (+1/-1 or null for auto), audioPeaks: [ms timestamps] }
 export function analyzeSwing(s, opts = {}) {
@@ -273,6 +304,7 @@ export function analyzeSwing(s, opts = {}) {
   const tilt = avg(win.map((x) => spineTilt(x.f, dir)));
   const addrTilt = snapTilt(s.addr, dir);
   const dl = delivery(fr, ti, impact, torso, dir);
+  const hd = headMotion(fr, s.addr, ti, torso, dir);
   return {
     dir,
     hipThrust: (dir * (hpX - s.addr.hpX)) / torso, // + = hips moved toward the ball (torso lengths)
@@ -291,11 +323,17 @@ export function analyzeSwing(s, opts = {}) {
     elbowVis: dl ? dl.vis : null,
     deliveryT: dl ? dl.t : null,
     deliveryHipX: dl ? dl.hipX : null,
+    // Head, address to top, in torso lengths. Dip/rise are the largest excursions down/up.
+    headDip: hd ? hd.dip : null,
+    headRise: hd ? hd.rise : null,
+    headAtTop: hd ? hd.atTop : null, // + = lower than at address
+    headFwd: hd ? hd.fwd : null, // + = toward the ball, at top
+    headVis: hd ? hd.vis : null,
   };
 }
 
 // Baseline statistics, with floors so a very consistent baseline doesn't make noise look huge.
-export const FLOORS = { hip: 0.04, spine: 1.5, elbow: 0.04 };
+export const FLOORS = { hip: 0.04, spine: 1.5, elbow: 0.04, head: 0.03 };
 function stat(vals, floor) {
   const v = vals.filter((x) => x != null && isFinite(x));
   return v.length ? { mean: avg(v), sd: Math.max(sd(v), floor), n: v.length } : null;
@@ -306,6 +344,8 @@ export function baselineStats(ms) {
     hip: stat(ms.map((m) => m.hipThrust), FLOORS.hip),
     spine: stat(ms.map((m) => m.spineLoss), FLOORS.spine),
     elbow: stat(ms.map((m) => m.elbowGap), FLOORS.elbow),
+    headDip: stat(ms.map((m) => m.headDip), FLOORS.head),
+    headRise: stat(ms.map((m) => m.headRise), FLOORS.head),
   };
 }
 
@@ -313,16 +353,22 @@ export function baselineStats(ms) {
 // Big intentional changes are what practice is for, so they are NOT outliers.
 export function implausible(m, fault) {
   if (fault === 'elbow') return Math.abs(m.elbowGap) > 1;
+  if (fault === 'headDip' || fault === 'headRise') return Math.abs(m[fault]) > 0.8;
   return Math.abs(m.hipThrust) > 0.8 || Math.abs(m.spineLoss) > 30;
 }
 
 // Real change vs baseline in "baseline variations". Positive = better.
-// opts: { fault: 'ee' | 'elbow', metric: 'combined' | 'hip' | 'spine' (early extension only), bands }
+// opts: { fault: 'ee' | 'elbow' | 'headDip' | 'headRise', metric: 'combined' | 'hip' | 'spine' (early extension only), bands }
 // Returns null when the swing lacks the measurement this fault needs.
 export function realScore(m, base, opts = {}) {
   const { fault = 'ee', metric = 'combined', bands = [1, 2] } = opts;
   let z, out;
-  if (fault === 'elbow') {
+  if (fault === 'headDip' || fault === 'headRise') {
+    if (m[fault] == null || !base[fault]) return null;
+    const zd = (m[fault] - base[fault].mean) / base[fault].sd; // + = more dip/rise = worse
+    z = -zd;
+    out = { zd, outlier: implausible(m, fault) || Math.abs(zd) > 12 };
+  } else if (fault === 'elbow') {
     if (m.elbowGap == null || !base.elbow) return null;
     const ze = (m.elbowGap - base.elbow.mean) / base.elbow.sd; // + = more in front = better
     z = ze;
