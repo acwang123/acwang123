@@ -160,6 +160,9 @@ details[open] summary::after { content: " ▴"; }
 .replay-stage video, .replay-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .replay-ctl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .replay-ctl select { width: auto; }
+.rinfo { display: grid; gap: 4px; }
+.rpair { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; font-size: 18px; }
+.rpair b { font-family: "Barlow Condensed", sans-serif; font-size: 24px; }
 
 /* Insights */
 #insights { max-width: 1000px; margin: 0 auto; padding: calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)); }

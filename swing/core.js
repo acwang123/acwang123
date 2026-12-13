@@ -3,7 +3,7 @@
 // can be unit-tested in Node.
 
 // MediaPipe Pose landmark indices we care about.
-export const KEEP = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+export const KEEP = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, v: Math.min(a.v, b.v) });
 const avg = (a) => a.reduce((s, x) => s + x, 0) / (a.length || 1);
@@ -407,4 +407,14 @@ export function insights(swings) {
 // Compact per-frame keypoints for export/logging.
 export function packFrames(frames, t0) {
   return frames.map((x) => ({ t: Math.round(x.t - t0), p: x.raw ? KEEP.map((i) => [+x.raw[i].x.toFixed(4), +x.raw[i].y.toFixed(4), +(x.raw[i].visibility ?? 1).toFixed(2)]) : null }));
+}
+
+// Rebuild frames saved with packFrames into full 33-point poses (missing points have
+// visibility 0) plus the summarized body frame, for replaying a stored clip.
+export function unpackFrames(packed, vw, vh, t0 = 0) {
+  return packed.filter((x) => x.p).map((x) => {
+    const raw = Array.from({ length: 33 }, () => ({ x: 0, y: 0, visibility: 0 }));
+    KEEP.forEach((idx, j) => { const q = x.p[j]; raw[idx] = { x: q[0], y: q[1], visibility: q[2] }; });
+    return { t: x.t + t0, raw, f: bodyFrame(toPx(raw, vw, vh)) };
+  });
 }

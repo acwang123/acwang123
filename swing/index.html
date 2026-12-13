@@ -68,12 +68,15 @@
   <section class="band">
     <h2>Past sessions</h2>
     <div id="history" class="history"></div>
+    <p id="clipUsage" class="muted small"></p>
     <div class="row">
       <button id="exportAll" class="btn" type="button">Export all (JSON)</button>
+      <button id="clearClips" class="btn ghost-btn" type="button" hidden>Delete all clips</button>
       <button id="clearAll" class="btn ghost-btn" type="button">Clear history</button>
     </div>
   </section>
-  <footer class="muted small foot">Runs entirely on your phone. Video never leaves the device.</footer>
+  <footer class="muted small foot">Runs entirely on your phone. Video never leaves the device.
+    On iPhone, add this page to your Home Screen (Share, then Add to Home Screen) so Safari keeps your saved clips; Safari can clear site data after about a week without a visit. Use Save video on any replay to keep a clip in Photos.</footer>
 </main>
 
 <!-- SESSION -->
@@ -125,6 +128,7 @@
 <!-- REPLAY -->
 <div id="replay" class="modal" hidden>
   <div class="replay-box">
+    <div id="rinfo" class="rinfo"></div>
     <div class="replay-stage">
       <video id="rvideo" playsinline muted></video>
       <canvas id="roverlay"></canvas>
@@ -143,6 +147,7 @@
       <button data-r="delivery" class="btn small" type="button">Delivery</button>
       <button data-r="impact" class="btn small" type="button">Impact</button>
       <span class="spacer"></span>
+      <button data-r="save" class="btn small" type="button">Save video</button>
       <button data-r="close" class="btn small" type="button">Close</button>
     </div>
     <p class="muted small">Dashed line: your hip position at address. Yellow: spine at address. White: spine now. Blue: trail hip line and elbow, or head height at address and head now.</p>

@@ -1,4 +1,5 @@
 import * as C from './core.js';
+import * as Clips from './clips.js';
 
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
 const MODELS = {
@@ -473,6 +474,7 @@ async function handleSwing(s) {
     frames: s.frames, clip, manual: !!s.manual, revealed: false,
   };
   session.swings.push(sw);
+  storeClip(session, sw);
   if (session.phase === 'baseline') {
     const n = baseSwings().length;
     updatePhase();
@@ -480,7 +482,7 @@ async function handleSwing(s) {
     else { toast(`Baseline ${n} of ${S.baseN} ✓`); speak(`${n}`, true); resumeDetect(); }
   } else {
     sw.real = C.realScore(m, session.base, { fault: faultOf(session), metric: S.metric });
-    if (!sw.real) { sw.discarded = true; toast("Couldn't measure that swing. Not counted."); return resumeDetect(); }
+    if (!sw.real) { sw.discarded = true; dropClip(session, sw); toast("Couldn't measure that swing. Not counted."); return resumeDetect(); }
     pendingSwing = sw;
     openFeel();
   }
@@ -586,9 +588,10 @@ function reveal(sw) {
   showResult(sw);
 }
 function cls(v) { return v > 0 ? 'pos-c' : v < 0 ? 'neg-c' : ''; }
-function describe(sw) {
-  const b = session.base, m = sw.m;
-  const fk = faultOf(session);
+function describe(sw, sess = session) {
+  const b = sess.base, m = sw.m;
+  if (!b) return '';
+  const fk = faultOf(sess);
   if (isHead(fk)) {
     const d = m[fk] - b[fk].mean, w = fk === 'headDip' ? 'dip' : 'rise';
     const ch = Math.abs(d) < b[fk].sd * 0.5 ? 'About the same as baseline'
@@ -704,6 +707,7 @@ function undoLast() {
   const sw = [...session.swings].reverse().find((s) => !s.discarded);
   if (!sw) return toast('Nothing to undo.');
   sw.discarded = true;
+  dropClip(session, sw);
   if (sw === pendingSwing) { pendingSwing = null; closeFeel(); }
   if (sw.phase === 'baseline' && session.phase === 'practice' && !practiceSwings().length) { session.phase = 'baseline'; session.base = null; }
   hideSheets();
@@ -726,10 +730,39 @@ function rebaseline() {
 // ---------- replay ----------
 let rp = null;
 const rvideo = $('#rvideo'), roverlay = $('#roverlay');
-function openReplay(sw) {
+// Save a swing's clip and pose frames on the device so it can be replayed later.
+async function storeClip(sess, sw) {
   if (!sw.clip) return;
+  Clips.persist();
+  const rec = { blob: sw.clip.blob, t0: sw.clip.t0, vw: video.videoWidth, vh: video.videoHeight, frames: C.packFrames(sw.frames, 0), saved: Date.now() };
+  try { await Clips.put(sess.id, sw.i, rec); }
+  catch (e) {
+    // Out of space: drop the oldest other session's clips once and try again.
+    try {
+      const ks = (await Clips.keys()).map(Clips.sessionOf).filter((id) => id !== sess.id);
+      if (ks.length) { await Clips.delSession(ks.sort()[0]); await Clips.put(sess.id, sw.i, rec); toast('Storage was full: removed your oldest saved clips.'); return; }
+    } catch {}
+    console.warn('clip not saved', e);
+    toast('Phone storage is full. This clip was not saved.');
+  }
+}
+function dropClip(sess, sw) { Clips.del(sess.id, sw.i).catch(() => {}); }
+async function loadClip(sess, sw) {
+  if (sw.clip && sw.frames) return sw;
+  const rec = await Clips.get(sess.id, sw.i).catch(() => null);
+  if (!rec) return null;
+  return { ...sw, clip: { blob: rec.blob, t0: rec.t0 }, frames: C.unpackFrames(rec.frames, rec.vw, rec.vh) };
+}
+async function openReplay(swIn, sess = session || insSess) {
+  const sw = await loadClip(sess, swIn);
+  if (!sw) { toast('That clip is no longer saved on this phone.'); return; }
   const url = URL.createObjectURL(sw.clip.blob);
-  rp = { sw, url, raf: 0, sess: insSess };
+  rp = { sw, url, raf: 0, sess };
+  const rb = sw.real ? (sess.settings?.scale === 3 ? Math.sign(sw.real.band) : sw.real.band) : null;
+  $('#rinfo').innerHTML = `<div class="rpair"><b>Swing ${sw.i}</b>${sw.phase === 'baseline' ? ' · baseline' : ''}
+    ${sw.feel != null ? `<span>Felt <b class="${cls(sw.feel)}">${sgn(sw.feel)}</b></span>` : ''}
+    ${rb != null ? `<span>Real <b class="${cls(rb)}">${sgn(rb)}</b></span>` : ''}</div>
+    ${sw.phase === 'practice' ? `<div class="muted small">${esc(describe(sw, sess))}</div>` : ''}`;
   rvideo.src = url;
   rvideo.playbackRate = +$('#rspeed').value;
   $('#replay').hidden = false;
@@ -758,7 +791,7 @@ function drawReplay() {
   const a = sw.frames.length ? findAddr(sw) : null;
   const cur = best && Math.abs(best.t - t) < 120 ? best.raw : null;
   if (a && vw) drawRefs(ctx, r, a, vw, vh, sw.m.dir, cur);
-  const fk = faultOf(session || rp.sess);
+  const fk = faultOf(rp.sess);
   if (cur && fk === 'elbow') drawTrail(ctx, r, cur, sw.m.dir);
   if (a && vw && isHead(fk)) drawHead(ctx, r, a, vw, vh, cur);
   if (best && Math.abs(best.t - t) < 120) drawSkeleton(ctx, r, best.raw, 'rgba(255,255,255,.75)');
@@ -800,6 +833,12 @@ function findAddr(sw) {
   sw._addr = { hpX: avg((f) => f.hp.x), hpY: avg((f) => f.hp.y), shX: avg((f) => f.sh.x), shY: avg((f) => f.sh.y), torso: avg((f) => f.torso), headY: avg((f) => f.head?.y ?? f.nose.y) };
   return sw._addr;
 }
+function saveVideo() {
+  if (!rp) return;
+  const b = rp.sw.clip.blob, ext = /mp4/.test(b.type) ? 'mp4' : 'webm';
+  const d = new Date(rp.sw.t || Date.now());
+  download(`swing-${d.toISOString().slice(0, 10)}-${rp.sw.i}.${ext}`, b, b.type);
+}
 function closeReplay() {
   if (!rp) return;
   cancelAnimationFrame(rp.raf);
@@ -818,6 +857,7 @@ $('#replay').addEventListener('click', (e) => {
   else if (k === 'back') { rvideo.pause(); rvideo.currentTime = Math.max(0, rvideo.currentTime - step); }
   else if (k === 'fwd') { rvideo.pause(); rvideo.currentTime += step; }
   else if (k === 'close') closeReplay();
+  else if (k === 'save') saveVideo();
   else seekTo(k);
 });
 $('#rspeed').addEventListener('change', (e) => { rvideo.playbackRate = +e.target.value; });
@@ -838,7 +878,7 @@ function saveSession() {
 }
 function download(name, text, type) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.href = URL.createObjectURL(text instanceof Blob ? text : new Blob([text], { type }));
   a.download = name;
   document.body.appendChild(a);
   a.click();
@@ -894,12 +934,34 @@ function openInsights(sess) {
     ${sw.map((s, i) => `<tr class="${s.discarded || s.real?.outlier ? 'off' : ''}"><td>${s.i}</td><td>${s.phase === 'baseline' ? 'base' : 'prac'}${s.discarded ? ' ✕' : ''}</td>
       <td class="${cls(s.feel)}">${s.feel == null ? '–' : sgn(s.feel)}</td><td class="${cls(s.real?.band)}">${s.real ? sgn(s.real.band) : '–'}</td>
       <td>${s.real ? s.real.z.toFixed(2) : '–'}</td>${cols.map((c) => `<td>${c[1](s.m)}</td>`).join('')}
-      <td>${s.clip ? `<button class="btn small" type="button" data-rep="${i}">Replay</button>` : ''}</td></tr>`).join('')}
+      <td data-cell="${i}">${s.clip && !s.discarded ? `<button class="btn small" type="button" data-rep="${i}">Replay</button>` : ''}</td></tr>`).join('')}
     </tbody></table></div>
-    <div class="row"><button class="btn" type="button" id="exJ">Export JSON</button><button class="btn" type="button" id="exC">Export CSV</button></div>`;
+    <div class="row"><button class="btn" type="button" id="exJ">Export JSON</button><button class="btn" type="button" id="exC">Export CSV</button>
+      <button class="btn ghost-btn" type="button" id="delClips" hidden>Delete this session's clips</button></div>`;
   $('#exJ').onclick = () => exportJSON(sess);
   $('#exC').onclick = () => exportCSV(sess);
-  $('#insBody').querySelectorAll('[data-rep]').forEach((b) => (b.onclick = () => openReplay(sw[+b.dataset.rep])));
+  const bindRep = () => $('#insBody').querySelectorAll('[data-rep]').forEach((b) => (b.onclick = () => openReplay(sw[+b.dataset.rep], sess)));
+  bindRep();
+  // Past sessions: add Replay buttons for clips saved on this phone.
+  Clips.keys(sess.id).then((ks) => {
+    if (insSess !== sess) return;
+    const have = new Set(ks.map(Clips.swingNo));
+    sw.forEach((s, i) => {
+      const cell = $('#insBody').querySelector(`[data-cell="${i}"]`);
+      if (cell && !cell.firstChild && have.has(s.i) && !s.discarded) cell.innerHTML = `<button class="btn small" type="button" data-rep="${i}">Replay</button>`;
+    });
+    bindRep();
+    const del = $('#delClips');
+    if (ks.length && del) {
+      del.hidden = false;
+      del.onclick = async () => {
+        if (!del.dataset.armed) { del.dataset.armed = '1'; del.textContent = `Tap again to delete ${ks.length} clip${ks.length > 1 ? 's' : ''}`; return; }
+        await Clips.delSession(sess.id).catch(() => {});
+        sw.forEach((s) => { delete s.clip; });
+        openInsights(sess);
+      };
+    }
+  }).catch(() => {});
   const cv = $('#scatter');
   if (cv) {
     const drawS = () => drawScatter(cv, sw, top);
@@ -954,6 +1016,10 @@ function renderHistory() {
   }).join('') : '<p class="muted">No sessions yet.</p>';
   $('#history').querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => openInsights(all[+b.dataset.open])));
   $('#history').querySelectorAll('[data-csv]').forEach((b) => (b.onclick = () => exportCSV(all[+b.dataset.csv])));
+  Clips.usage().then((u) => {
+    $('#clipUsage').textContent = u.n ? `${u.n} swing clip${u.n > 1 ? 's' : ''} saved on this phone (${(u.bytes / 1048576).toFixed(0)} MB).` : 'No swing clips saved yet.';
+    $('#clearClips').hidden = !u.n;
+  }).catch(() => { $('#clipUsage').textContent = 'Clip storage is not available in this browser.'; });
 }
 
 function endSession() {
@@ -984,7 +1050,7 @@ $('#endBtn').addEventListener('click', endSession);
 $('#saveBtn').addEventListener('click', manualSave);
 $('#skipSetup').addEventListener('click', () => pose && goLive());
 $('#feelBtns').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setFeel(+b.dataset.v); });
-$('#discardBtn').addEventListener('click', () => { if (pendingSwing) { pendingSwing.discarded = true; pendingSwing = null; } closeFeel(); saveSession(); resumeDetect(); });
+$('#discardBtn').addEventListener('click', () => { if (pendingSwing) { pendingSwing.discarded = true; dropClip(session, pendingSwing); pendingSwing = null; } closeFeel(); saveSession(); resumeDetect(); });
 $('#skipFeel').addEventListener('click', () => { pendingSwing = null; closeFeel(); saveSession(); resumeDetect(); });
 $('#menuBtn').addEventListener('click', () => { $('#menu').hidden = !$('#menu').hidden; });
 $('#menu').addEventListener('click', (e) => {
@@ -995,10 +1061,15 @@ $('#menu').addEventListener('click', (e) => {
   else if (a === 'setup') { Rec.stop(false); enterSetup(); }
 });
 $('#insBack').addEventListener('click', () => { session = null; renderHistory(); show('home'); });
+$('#clearClips').addEventListener('click', () => {
+  const b = $('#clearClips');
+  if (b.dataset.armed) { Clips.clearAll().catch(() => {}).then(renderHistory); b.textContent = 'Delete all clips'; delete b.dataset.armed; }
+  else { b.dataset.armed = '1'; b.textContent = 'Tap again to delete every clip'; setTimeout(() => { b.textContent = 'Delete all clips'; delete b.dataset.armed; }, 3000); }
+});
 $('#exportAll').addEventListener('click', () => download('feel-vs-real-all.json', JSON.stringify(store.get('fvr.sessions', [])), 'application/json'));
 $('#clearAll').addEventListener('click', () => {
   const b = $('#clearAll');
-  if (b.dataset.armed) { store.set('fvr.sessions', []); renderHistory(); b.textContent = 'Clear history'; delete b.dataset.armed; }
+  if (b.dataset.armed) { store.set('fvr.sessions', []); Clips.clearAll().catch(() => {}).then(renderHistory); b.textContent = 'Clear history'; delete b.dataset.armed; }
   else { b.dataset.armed = '1'; b.textContent = 'Tap again to delete all'; setTimeout(() => { b.textContent = 'Clear history'; delete b.dataset.armed; }, 3000); }
 });
 loadPose();

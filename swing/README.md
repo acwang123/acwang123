@@ -11,7 +11,9 @@ them with how each swing *felt*. Faults: **early extension**, **trail elbow stuc
    automatically: address → backswing → impact → finish.
 3. **Practice:** after each swing, rate the feel against baseline (−2 … +2). The app shows the real
    change, measured in units of your own baseline variation.
-4. **Insights:** a felt-vs-real chart, your feel-to-real ratio, how often your feel got the
+4. **Clips:** every swing's video and pose data are saved on the phone (IndexedDB), so any past
+   swing can be replayed with its overlays and its felt vs real result, or saved to Photos.
+5. **Insights:** a felt-vs-real chart, your feel-to-real ratio, how often your feel got the
    direction right, and blind spots. Export as JSON (including per-frame keypoints) or CSV.
 
 ## What "real" is
@@ -40,6 +42,7 @@ them with how each swing *felt*. Faults: **early extension**, **trail elbow stuc
 ## Files
 - `core.js`: pure logic covering the swing state machine, metrics, scoring and calibration.
   Unit tests: `node --test swing/test/core.test.mjs`
+- `clips.js`: saves clips on the device and reads them back.
 - `app.js`: camera, MediaPipe Pose, audio impact detection, clip recording, setup assistant, UI.
 - `index.html`, `style.css`
 
