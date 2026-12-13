@@ -1,7 +1,7 @@
 // Run: node --test swing/test/
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SwingDetector, analyzeSwing, bodyFrame, baselineStats, realScore, insights } from '../core.js';
+import { SwingDetector, analyzeSwing, bodyFrame, baselineStats, realScore, insights, mapAnchors, packFrames, unpackFrames } from '../core.js';
 
 // Synthetic down-the-line golfer facing `dir`, 30 fps. thrust: hip move toward ball at
 // impact (torso lengths); loss: spine-angle degrees lost at impact.
@@ -156,4 +156,22 @@ test('scoring against baseline and calibration insights', () => {
   assert.equal(ins.match, 0.5);
   assert.equal(ins.sameButWorse, 1);
   assert.ok(ins.ratio > 0);
+});
+
+test('phase sync maps each anchor onto the other swing and stretches between them', () => {
+  const ref = [0, 500, 1400, 1550, 1650, 2400];   // start, address, top, delivery, impact, end
+  const slow = [100, 600, 1700, 1880, 2000, 2800]; // slower backswing
+  ref.forEach((t, k) => assert.equal(mapAnchors(t, ref, slow), slow[k]));
+  assert.equal(mapAnchors(950, ref, slow), 1150); // halfway address->top
+  assert.equal(mapAnchors(-50, ref, slow), 100);
+  assert.equal(mapAnchors(9999, ref, slow), 2800);
+});
+
+test('stored frames unpack to the same body measurements', () => {
+  const raw = Array.from({ length: 33 }, (_, i) => ({ x: 0.3 + i * 0.01, y: 0.2 + i * 0.015, visibility: 0.9 }));
+  const packed = packFrames([{ t: 1234, raw }], 0);
+  const [u] = unpackFrames(packed, 1280, 720);
+  const a = bodyFrame(raw.map((p) => ({ x: p.x * 1280, y: p.y * 720, v: p.visibility })));
+  assert.equal(u.t, 1234);
+  assert.ok(Math.abs(u.f.torso - a.torso) < 0.2 && Math.abs(u.f.head.y - a.head.y) < 0.2);
 });

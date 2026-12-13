@@ -13,6 +13,8 @@ them with how each swing *felt*. Faults: **early extension**, **trail elbow stuc
    change, measured in units of your own baseline variation.
 4. **Clips:** every swing's video and pose data are saved on the phone (IndexedDB), so any past
    swing can be replayed with its overlays and its felt vs real result, or saved to Photos.
+   **Compare** plays a swing side by side with your most typical baseline swing (or any other),
+   synced by swing position: address, top, delivery and impact line up even when tempos differ.
 5. **Insights:** a felt-vs-real chart, your feel-to-real ratio, how often your feel got the
    direction right, and blind spots. Export as JSON (including per-frame keypoints) or CSV.
 

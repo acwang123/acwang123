@@ -147,10 +147,40 @@
       <button data-r="delivery" class="btn small" type="button">Delivery</button>
       <button data-r="impact" class="btn small" type="button">Impact</button>
       <span class="spacer"></span>
+      <button data-r="compare" class="btn small" type="button">Compare</button>
       <button data-r="save" class="btn small" type="button">Save video</button>
       <button data-r="close" class="btn small" type="button">Close</button>
     </div>
     <p class="muted small">Dashed line: your hip position at address. Yellow: spine at address. White: spine now. Blue: trail hip line and elbow, or head height at address and head now.</p>
+  </div>
+</div>
+
+<!-- COMPARE -->
+<div id="compare" class="modal" hidden>
+  <div class="replay-box cmp-box">
+    <div id="cmpStage" class="cmp-stage">
+      <div class="cmp-pane"><div id="cmpL0" class="cmp-lbl"></div><div class="cmp-vid"><video playsinline muted></video><canvas></canvas></div></div>
+      <div class="cmp-pane"><div id="cmpL1" class="cmp-lbl"></div><div class="cmp-vid"><video playsinline muted></video><canvas></canvas></div></div>
+    </div>
+    <input id="cmpScrub" type="range" min="0" max="1000" value="0" aria-label="Position in the swing">
+    <div class="replay-ctl">
+      <button data-c="play" class="btn" type="button">Play</button>
+      <button data-c="back" class="btn" type="button">◀ frame</button>
+      <button data-c="fwd" class="btn" type="button">frame ▶</button>
+      <select id="cmpSpeed" aria-label="Playback speed"><option value="0.5">½×</option><option value="0.25" selected>¼×</option><option value="0.1">⅒×</option></select>
+    </div>
+    <div class="replay-ctl">
+      <button data-c="1" class="btn small" type="button">Address</button>
+      <button data-c="2" class="btn small" type="button">Top</button>
+      <button data-c="3" class="btn small" type="button">Delivery</button>
+      <button data-c="4" class="btn small" type="button">Impact</button>
+    </div>
+    <div class="replay-ctl">
+      <label class="cmp-ref">Compare with <select id="cmpRef"></select></label>
+      <span class="spacer"></span>
+      <button data-c="close" class="btn small" type="button">Close</button>
+    </div>
+    <p class="muted small">Synced by swing position (address, top, delivery, impact), so different tempos still line up.</p>
   </div>
 </div>
 

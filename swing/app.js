@@ -660,10 +660,11 @@ function showResult(sw) {
   sw.revealed = true;
   const card = $('#resultCard');
   card.innerHTML = resultInner(sw) + `<div class="row">
-    ${sw.clip ? '<button class="btn" type="button" data-replay>Replay</button>' : ''}
+    ${sw.clip ? '<button class="btn" type="button" data-replay>Replay</button><button class="btn" type="button" data-compare>Compare</button>' : ''}
     <button class="btn ghost-btn" type="button" data-close>Close</button></div>`;
   card.hidden = false;
   card.querySelector('[data-replay]')?.addEventListener('click', () => openReplay(sw));
+  card.querySelector('[data-compare]')?.addEventListener('click', () => openCompare(sw, session));
   card.querySelector('[data-close]').onclick = () => { card.hidden = true; };
   const rb = scaleBand(sw.real.band);
   speak(`Felt ${spoken(sw.feel)}. Real ${spoken(rb)}.`, true);
@@ -766,6 +767,7 @@ async function openReplay(swIn, sess = session || insSess) {
   rvideo.src = url;
   rvideo.playbackRate = +$('#rspeed').value;
   $('#replay').hidden = false;
+  primeVideo(rvideo);
   rvideo.onloadedmetadata = () => {
     // Chrome's recorded webm reports no duration until we seek to the end once.
     if (!isFinite(rvideo.duration)) { rvideo.currentTime = 1e7; rvideo.ontimeupdate = () => { rvideo.ontimeupdate = null; seekTo('addr'); }; }
@@ -782,16 +784,18 @@ function seekTo(k) {
   rvideo.currentTime = Math.max(0, (t - t0) / 1000);
 }
 function drawReplay() {
-  if (!rp) return;
-  const { ctx, r } = prepCanvas(roverlay, rvideo);
-  const sw = rp.sw, t = sw.clip.t0 + rvideo.currentTime * 1000;
+  if (rp) drawPoseOverlay(roverlay, rvideo, rp.sw, faultOf(rp.sess));
+}
+// Draw a stored swing's pose and the fault's reference lines over its video.
+function drawPoseOverlay(cv, vid, sw, fk) {
+  const { ctx, r } = prepCanvas(cv, vid);
+  const t = sw.clip.t0 + vid.currentTime * 1000;
   let best = null;
   for (const fr of sw.frames) if (fr.raw && (!best || Math.abs(fr.t - t) < Math.abs(best.t - t))) best = fr;
-  const vw = rvideo.videoWidth, vh = rvideo.videoHeight;
+  const vw = vid.videoWidth, vh = vid.videoHeight;
   const a = sw.frames.length ? findAddr(sw) : null;
   const cur = best && Math.abs(best.t - t) < 120 ? best.raw : null;
   if (a && vw) drawRefs(ctx, r, a, vw, vh, sw.m.dir, cur);
-  const fk = faultOf(rp.sess);
   if (cur && fk === 'elbow') drawTrail(ctx, r, cur, sw.m.dir);
   if (a && vw && isHead(fk)) drawHead(ctx, r, a, vw, vh, cur);
   if (best && Math.abs(best.t - t) < 120) drawSkeleton(ctx, r, best.raw, 'rgba(255,255,255,.75)');
@@ -858,9 +862,142 @@ $('#replay').addEventListener('click', (e) => {
   else if (k === 'fwd') { rvideo.pause(); rvideo.currentTime += step; }
   else if (k === 'close') closeReplay();
   else if (k === 'save') saveVideo();
+  else if (k === 'compare') { const { sw, sess } = rp; closeReplay(); openCompare(sw, sess); }
   else seekTo(k);
 });
 $('#rspeed').addEventListener('change', (e) => { rvideo.playbackRate = +e.target.value; });
+
+
+// ---------- side-by-side compare ----------
+// Two swings synced by swing position: address, top, delivery and impact are lined up
+// separately and time is stretched between them, so different tempos still match.
+let cmp = null;
+const CMP_ANCH = ['start', 'addr', 'top', 'delivery', 'impact', 'end'];
+function primeVideo(v) {
+  // iOS Safari may not paint a paused, never-played video after a seek.
+  try { const p = v.play(); p?.then?.(() => v.pause()).catch(() => {}); } catch {}
+}
+function prepVideo(vid, blob) {
+  return new Promise((res) => {
+    const url = URL.createObjectURL(blob);
+    vid.src = url;
+    vid.onloadedmetadata = () => {
+      if (isFinite(vid.duration)) return res(url);
+      // Chrome's recorded webm reports no duration until we seek to the end once.
+      vid.currentTime = 1e7;
+      vid.ontimeupdate = () => { vid.ontimeupdate = null; vid.currentTime = 0; res(url); };
+    };
+    vid.onerror = () => res(url);
+    primeVideo(vid);
+  });
+}
+function swingAnchors(sw, durMs) {
+  const m = sw.m, t0 = sw.clip.t0, end = t0 + durMs;
+  const A = m.addrT, T = Math.max(A + 1, m.topT), I = Math.max(T + 2, m.impactT);
+  const D = m.deliveryT != null && m.deliveryT > T && m.deliveryT < I ? m.deliveryT : (T + I) / 2;
+  const S = Math.min(A, Math.max(t0, A - 500));
+  const F = Math.max(I + 1, Math.min(end - 30, I + 800));
+  return [S, A, T, D, I, F];
+}
+function typicalSwing(sess, sw, have) {
+  const fk = faultOf(sess), metric = sess.settings?.metric || S.metric;
+  const others = sess.swings.filter((s) => s !== sw && s.i !== sw.i && !s.discarded && have(s));
+  let pool = others.filter((s) => s.phase === 'baseline' && s.round === sw.round);
+  if (!pool.length) pool = others.filter((s) => s.phase === 'baseline');
+  if (!pool.length) pool = others;
+  if (!pool.length) return null;
+  const dev = (s) => { const r = sess.base && C.realScore(s.m, sess.base, { fault: fk, metric }); return r ? Math.abs(r.z) : 0; };
+  return pool.slice().sort((a, b) => dev(a) - dev(b))[0];
+}
+function swingLabel(sw, sess) {
+  const rb = sw.real ? (sess.settings?.scale === 3 ? Math.sign(sw.real.band) : sw.real.band) : null;
+  return `Swing ${sw.i}${sw.phase === 'baseline' ? ' · baseline' : ''}${sw.feel != null ? ` · felt <b class="${cls(sw.feel)}">${sgn(sw.feel)}</b>` : ''}${rb != null ? ` · real <b class="${cls(rb)}">${sgn(rb)}</b>` : ''}`;
+}
+async function openCompare(sw, sess, refSw) {
+  const ks = new Set((await Clips.keys(sess.id).catch(() => [])).map(Clips.swingNo));
+  const have = (s) => !!s.clip || ks.has(s.i);
+  const ref = refSw || typicalSwing(sess, sw, have);
+  if (!ref) { toast('Save at least one other swing to compare with.'); return; }
+  const [a, b] = await Promise.all([loadClip(sess, ref), loadClip(sess, sw)]);
+  if (!a || !b) { toast('One of those clips is no longer saved on this phone.'); return; }
+  closeCompare();
+  const panes = [...document.querySelectorAll('#compare .cmp-pane')].map((el, i) => ({
+    el, vid: el.querySelector('video'), cv: el.querySelector('canvas'), sw: i ? b : a,
+  }));
+  cmp = { sess, panes, playing: false, raf: 0, last: 0, t: 0, urls: [] };
+  $('#cmpL0').innerHTML = 'Reference: ' + swingLabel(ref, sess);
+  $('#cmpL1').innerHTML = 'This swing: ' + swingLabel(sw, sess);
+  const opts = sess.swings.filter((s) => s.i !== sw.i && !s.discarded && have(s));
+  $('#cmpRef').innerHTML = opts.map((s) => `<option value="${s.i}" ${s.i === ref.i ? 'selected' : ''}>Swing ${s.i}${s.phase === 'baseline' ? ' (baseline)' : s.feel != null ? ` (felt ${sgn(s.feel)})` : ''}</option>`).join('');
+  $('#cmpRef').onchange = (e) => openCompare(sw, sess, sess.swings.find((s) => s.i === +e.target.value));
+  $('#compare').hidden = false;
+  for (const p of panes) {
+    p.vid.onseeked = () => { if (p.pending != null) { const t = p.pending; p.pending = null; p.vid.currentTime = t; } };
+    cmp.urls.push(await prepVideo(p.vid, p.sw.clip.blob));
+    p.anc = swingAnchors(p.sw, (isFinite(p.vid.duration) ? p.vid.duration : 4) * 1000);
+  }
+  const land = panes[0].vid.videoWidth > panes[0].vid.videoHeight;
+  $('#cmpStage').classList.toggle('stacked', land);
+  cmpJump(1);
+  const loop = (ts) => {
+    if (!cmp) return;
+    if (cmp.playing) {
+      const dt = cmp.last ? ts - cmp.last : 0;
+      const anc = cmp.panes[0].anc;
+      cmp.t += dt * +$('#cmpSpeed').value;
+      if (cmp.t >= anc[5]) { cmp.t = anc[5]; cmpPlay(false); }
+      cmpRender();
+    }
+    cmp.last = ts;
+    for (const p of cmp.panes) drawPoseOverlay(p.cv, p.vid, p.sw, faultOf(sess));
+    cmp.raf = requestAnimationFrame(loop);
+  };
+  cmp.raf = requestAnimationFrame(loop);
+}
+function cmpSeek(p, sec) {
+  sec = Math.max(0, Math.min(sec, (isFinite(p.vid.duration) ? p.vid.duration : 1e9) - 0.01));
+  if (p.vid.seeking) { p.pending = sec; return; }
+  if (Math.abs(p.vid.currentTime - sec) > 0.003) p.vid.currentTime = sec;
+}
+function cmpRender() {
+  const [r, o] = cmp.panes;
+  cmpSeek(r, (cmp.t - r.sw.clip.t0) / 1000);
+  cmpSeek(o, (C.mapAnchors(cmp.t, r.anc, o.anc) - o.sw.clip.t0) / 1000);
+  const anc = r.anc;
+  $('#cmpScrub').value = Math.round(((cmp.t - anc[0]) / (anc[5] - anc[0])) * 1000);
+}
+function cmpJump(k) { if (!cmp) return; cmpPlay(false); cmp.t = cmp.panes[0].anc[k]; cmpRender(); }
+function cmpPlay(on) {
+  if (!cmp) return;
+  cmp.playing = on;
+  cmp.last = 0;
+  if (on && cmp.t >= cmp.panes[0].anc[5] - 1) cmp.t = cmp.panes[0].anc[0];
+  $('#compare [data-c="play"]').textContent = on ? 'Pause' : 'Play';
+}
+function closeCompare() {
+  if (!cmp) return;
+  cancelAnimationFrame(cmp.raf);
+  for (const p of cmp.panes) { p.vid.pause(); p.vid.onseeked = null; p.vid.removeAttribute('src'); p.vid.load(); }
+  cmp.urls.forEach((u) => URL.revokeObjectURL(u));
+  cmp = null;
+  $('#compare').hidden = true;
+}
+$('#compare').addEventListener('click', (e) => {
+  const c = e.target.dataset?.c;
+  if (!c || !cmp) return;
+  const step = 1000 / 30;
+  if (c === 'play') cmpPlay(!cmp.playing);
+  else if (c === 'back' || c === 'fwd') { cmpPlay(false); cmp.t += c === 'fwd' ? step : -step; cmp.t = Math.max(cmp.panes[0].anc[0], Math.min(cmp.panes[0].anc[5], cmp.t)); cmpRender(); }
+  else if (c === 'close') closeCompare();
+  else cmpJump(+c);
+});
+$('#cmpScrub').addEventListener('input', (e) => {
+  if (!cmp) return;
+  cmpPlay(false);
+  const anc = cmp.panes[0].anc;
+  cmp.t = anc[0] + (+e.target.value / 1000) * (anc[5] - anc[0]);
+  cmpRender();
+});
 
 // ---------- persistence and export ----------
 const round = (o) => JSON.parse(JSON.stringify(o, (k, v) => (typeof v === 'number' ? +v.toFixed(4) : v)));
@@ -1075,4 +1212,4 @@ $('#clearAll').addEventListener('click', () => {
 loadPose();
 
 // Test hook: lets an automated check feed synthetic frames without a camera.
-window.__fvr = { C, get session() { return session; }, get det() { return det; }, setPose(p) { pose = p; }, get mode() { return mode; } };
+window.__fvr = { C, get session() { return session; }, get det() { return det; }, setPose(p) { pose = p; }, get mode() { return mode; }, get cmp() { return cmp; } };

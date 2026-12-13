@@ -418,3 +418,15 @@ export function unpackFrames(packed, vw, vh, t0 = 0) {
     return { t: x.t + t0, raw, f: bodyFrame(toPx(raw, vw, vh)) };
   });
 }
+
+// Map a time between two sets of matching anchor times (piecewise linear, clamped at the ends).
+// Used to sync two swings by swing position instead of clock time.
+export function mapAnchors(t, from, to) {
+  if (t <= from[0]) return to[0];
+  const n = from.length - 1;
+  if (t >= from[n]) return to[n];
+  let k = 0;
+  while (k < n - 1 && t > from[k + 1]) k++;
+  const f = (t - from[k]) / (from[k + 1] - from[k] || 1);
+  return to[k] + (to[k + 1] - to[k]) * f;
+}
